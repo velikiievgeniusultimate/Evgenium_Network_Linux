@@ -1,11 +1,11 @@
 {
   "schema": 2,
-  "version": "0.2.5",
-  "installer_url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/windows-v0.2.5/Evgenium-Windows-0.2.5-x64-Setup.exe",
-  "installer_sha256": "5038c35b6a0a8e7647800ed21de6b5f1b188d66678817ee1a80e7aa00671d6ec",
-  "installer_size": 14421059,
-  "release_url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/windows-v0.2.5",
-  "source_commit": "9669b4ca6b1ee3523f7c9e3ef1bc5854f4d78ca0",
+  "version": "0.2.6",
+  "installer_url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/windows-v0.2.6/Evgenium-Windows-0.2.6-x64-Setup.exe",
+  "installer_sha256": "70d06c48f9ba3ae1e3d4ab035b5fd5ff68211d69124c51964b51b6241ed3342d",
+  "installer_size": 14422126,
+  "release_url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/windows-v0.2.6",
+  "source_commit": "f913e3f0855edc72f9786ea120b01c57f7ae80c6",
   "architecture": "x64",
   "minimum_windows": "Windows 10 1809 or Windows 11 x64; administrator account with UAC"
 }
