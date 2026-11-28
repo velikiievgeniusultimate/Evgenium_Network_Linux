@@ -32,7 +32,7 @@ func canonicalApplication(path string) string {
 	if e != nil {
 		return filepath.ToSlash(path)
 	}
-	h, e := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	h, e := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if e != nil {
 		return filepath.ToSlash(path)
 	}
@@ -44,6 +44,11 @@ func canonicalApplication(path string) string {
 	}
 	return filepath.ToSlash(strings.TrimPrefix(windows.UTF16ToString(buf[:n]), `\\?\`))
 }
+
+func canonicalApplicationFolder(path string) string {
+	return strings.TrimRight(canonicalApplication(filepath.Clean(path)), "/") + "/"
+}
+
 func routingApplications(values []string) []string {
 	seen := map[string]bool{}
 	result := []string{}
@@ -54,7 +59,9 @@ func routingApplications(values []string) []string {
 		}
 	}
 	for _, p := range values {
-		if filepath.IsAbs(p) {
+		if applicationFolder(p) {
+			add(canonicalApplicationFolder(p))
+		} else if filepath.IsAbs(p) {
 			add(canonicalApplication(p))
 		} else {
 			add(p)

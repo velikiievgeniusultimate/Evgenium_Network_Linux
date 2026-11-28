@@ -157,14 +157,31 @@ func validateConfig(c Config) error {
 	}
 	return nil
 }
+func applicationFolder(s string) bool {
+	path := strings.ReplaceAll(s, "\\", "/")
+	if len(path) < 5 || !strings.HasSuffix(path, "/") ||
+		path[1:3] != ":/" || !strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", rune(path[0])) {
+		return false
+	}
+	for _, segment := range strings.Split(path[3:len(path)-1], "/") {
+		if segment == "" || segment == "." || segment == ".." || strings.Contains(segment, ":") || strings.TrimRight(segment, " .") != segment {
+			return false
+		}
+	}
+	return true
+}
+
 func validateException(cat, s string) error {
 	if len(s) == 0 || len(s) > 512 || strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
 		return errors.New("invalid_exception")
 	}
 	switch cat {
 	case "applications", "russia_applications":
+		if cat == "applications" && processPattern.MatchString(s) && applicationFolder(s) {
+			return nil
+		}
 		if !processPattern.MatchString(s) || !strings.HasSuffix(strings.ToLower(s), ".exe") {
-			return errors.New("Укажите имя .exe или полный путь к приложению.")
+			return errors.New("Укажите имя .exe, полный путь к приложению или абсолютный путь к папке обхода.")
 		}
 	case "networks":
 		if !strings.Contains(s, "/") {

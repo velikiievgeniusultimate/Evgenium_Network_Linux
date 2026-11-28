@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import time
 
 api = None
@@ -16,6 +17,9 @@ WAYDROID_SERVICE = 'evgenium-waydroid-network.service'
 TUN = 'evn-policy'
 DIRECT = 0x45564E31
 VPN = 0x45564E32
+DIRECT_SCOPE = 0x45564E33
+DIRECT_SCOPE_TABLE = 'evgenium_direct_scope'
+DIRECT_SLICE = 'app-evgeniumdirect.slice'
 PHYSICAL_TABLE = '51830'
 VPN_TABLE = '51831'
 DNS_PORT = 18553
@@ -183,6 +187,55 @@ def config(p):
   'routing':{'domainStrategy':'AsIs','rules':rules}}
 
 def nft_set(items):return '{ '+', '.join(str(x) for x in sorted(items))+' }'
+
+def direct_scope_rules(group, interface, resolver):
+ scope = f'socket cgroupv2 level {group.count("/") + 1} "{group}"'
+ return f'''table inet {DIRECT_SCOPE_TABLE} {{
+  chain route_scope {{
+   type route hook output priority -149; policy accept;
+   meta nfproto ipv4 {scope} counter ct mark set {DIRECT_SCOPE:#x} meta mark set {DIRECT:#x}
+  }}
+  chain dns_scope {{
+   type nat hook output priority -102; policy accept;
+   meta nfproto ipv4 {scope} meta l4proto {{ tcp, udp }} th dport 53 counter dnat ip to {resolver}
+  }}
+  chain ipv6_scope {{
+   type filter hook output priority -29; policy accept;
+   meta nfproto ipv6 {scope} oifname != "lo" counter drop
+  }}
+  chain egress_scope {{
+   type filter hook postrouting priority 90; policy accept;
+   ct mark {DIRECT_SCOPE:#x} oifname "{interface}" meta l4proto tcp counter
+   ct mark {DIRECT_SCOPE:#x} oifname "{interface}" meta l4proto udp counter
+   ct mark {DIRECT_SCOPE:#x} oifname != {{ "lo", "{interface}" }} counter drop
+  }}
+ }}'''
+
+def direct_scope_group(uid, cgroups):
+ group = f'user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{DIRECT_SLICE}'
+ for line in cgroups.splitlines():
+  if line.startswith('0::/'+group+'/'):
+   return group
+ raise ValueError('Запустите приложение через vpn run-direct в пользовательском systemd.')
+
+def direct_scope_dns(interface):
+ if shutil.which('nmcli'):
+  result = tunnel.command(['nmcli', '-g', 'IP4.DNS', 'device', 'show', interface], check=False)
+  for line in result.stdout.splitlines():
+   try:address = ipaddress.IPv4Address(normalize('dns', line))
+   except ValueError:continue
+   if not any(address in ipaddress.IPv4Network(net) for net in ('172.29.246.0/30', '172.29.247.0/30', '198.18.254.0/30')):
+    return str(address)
+ return '1.1.1.1'
+
+def register_direct_scope(uid):
+ group = direct_scope_group(uid, Path('/proc/self/cgroup').read_text())
+ route = tunnel.physical_route()
+ interface = route['dev']
+ resolver = direct_scope_dns(interface)
+ exists = tunnel.command(['nft', 'list', 'table', 'inet', DIRECT_SCOPE_TABLE], check=False).returncode == 0
+ replacement = f'delete table inet {DIRECT_SCOPE_TABLE}\n' if exists else ''
+ tunnel.command(['nft', '-f', '-'], data=replacement + direct_scope_rules(group, interface, resolver))
 
 def firewall(p,lan,uid):
  # Route marks are set only by this privileged classifier or explicit kernel rules.

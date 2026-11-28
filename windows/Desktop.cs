@@ -131,8 +131,17 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   if(page==3){var row=new Grid{Margin=new Thickness(0,12,0,0)};row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});protocol=new ComboBox{Margin=new Thickness(0,0,12,0)};foreach(string p in new[]{"TCP","UDP","BOTH"})protocol.Items.Add(p);protocol.SelectedIndex=0;Accessible(protocol,"Протокол");direction=new ComboBox();foreach(string d in new[]{"Исходящие","Входящие","Оба"})direction.Items.Add(d);direction.SelectedIndex=0;Accessible(direction,"Направление");row.Children.Add(protocol);row.Children.Add(direction);Grid.SetColumn(direction,1);entry.Children.Add(row);}
   exceptions=Card("Ваши исключения");
   var bases=Card("");showBase=new CheckBox{Content="Отобразить базовые исключения",IsChecked=showBaseValue};bases.Children.Add(showBase);baseRules=new StackPanel{Margin=new Thickness(0,10,0,0),Visibility=showBaseValue?Visibility.Visible:Visibility.Collapsed};bases.Children.Add(baseRules);showBase.Checked+=(s,e)=>{showBaseValue=true;baseRules.Visibility=Visibility.Visible;};showBase.Unchecked+=(s,e)=>{showBaseValue=false;baseRules.Visibility=Visibility.Collapsed;};
-  if(page==1){var processes=Card("Запущены сейчас");running=new ComboBox();Accessible(running,"Запущенные приложения");FillApps();processes.Children.Add(Pair(running,Button("В обход",()=>{var item=running.SelectedItem as AppItem;if(item!=null)Send("add",new{category="applications",value=item.Path});},false)));var actions=Actions(Button("Выбрать .exe…",()=>{using(var dialog=new Forms.OpenFileDialog{Filter="Приложения (*.exe)|*.exe",CheckFileExists=true})if(dialog.ShowDialog()==Forms.DialogResult.OK)Send("add",new{category="applications",value=dialog.FileName});},false),Button("Обновить список",()=>Send("running",null),false));actions.Margin=new Thickness(0,12,0,0);processes.Children.Add(actions);}
+  if(page==1){
+   var processes=Card("Запущены сейчас");running=new ComboBox();Accessible(running,"Запущенные приложения");FillApps();processes.Children.Add(Pair(running,Button("В обход",()=>{var item=running.SelectedItem as AppItem;if(item!=null)Send("add",new{category="applications",value=item.Path});},false)));
+   var actions=Actions(Button("Выбрать .exe…",()=>{using(var dialog=new Forms.OpenFileDialog{Filter="Приложения (*.exe)|*.exe",CheckFileExists=true})if(dialog.ShowDialog()==Forms.DialogResult.OK)Send("add",new{category="applications",value=dialog.FileName});},false),Button("Выбрать папку…",AddApplicationFolder,false),Button("Обновить список",()=>Send("running",null),false));actions.Margin=new Thickness(0,12,0,0);processes.Children.Add(actions);
+  }
   FillPolicyList();
+ }
+ private void AddApplicationFolder(){
+  using(var dialog=new Forms.FolderBrowserDialog{Description="Выберите папку установки приложения",ShowNewFolderButton=false}){
+   if(dialog.ShowDialog()==Forms.DialogResult.OK)
+    Send("add",new{category="applications",value=dialog.SelectedPath.TrimEnd('\\','/')+"\\"});
+  }
  }
  private void FillPolicyList(){
   if(exceptions==null)return;exceptions.Children.Clear(); // Preserve the card heading when rebuilding.

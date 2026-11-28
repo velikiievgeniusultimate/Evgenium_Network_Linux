@@ -6,6 +6,18 @@ spec=importlib.util.spec_from_file_location('unified',ROOT/'src/vpnctl.py');m=im
 p=m.policy
 
 class PolicyTests(unittest.TestCase):
+ def test_direct_scope_only_matches_the_calling_owners_slice(self):
+  group='user.slice/user-1000.slice/user@1000.service/app.slice/app-evgeniumdirect.slice'
+  self.assertEqual(p.direct_scope_group(1000,'0::/'+group+'/run-1.scope\n'),group)
+  for cgroup in ('0::/system.slice/evgenium-vpn.service',f'0::/{group}-other/run.scope',f'0::/{group.replace("1000","1001")}/run.scope'):
+   with self.subTest(cgroup=cgroup),self.assertRaises(ValueError):p.direct_scope_group(1000,cgroup)
+  rules=p.direct_scope_rules(group,'wlan0','192.168.1.1')
+  self.assertIn(f'socket cgroupv2 level 5 "{group}"',rules)
+  self.assertIn('priority -149',rules)
+  self.assertIn('priority -102',rules)
+  self.assertIn('th dport 53 counter dnat ip to 192.168.1.1',rules)
+  self.assertIn('oifname != { "lo", "wlan0" } counter drop',rules)
+
  def test_full_device_guard_allows_the_configured_hsvds_relay_only_for_the_tunnel(self):
   t=m.vpn_tunnel
   relay=next(c for c in t.CANDIDATES if c['id']=='ee-evgt-ru')

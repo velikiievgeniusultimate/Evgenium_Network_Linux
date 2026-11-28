@@ -53,6 +53,36 @@ func TestPolicyAndDNSIsolation(t *testing.T) {
 		t.Fatal("unmatched traffic can bypass VPN")
 	}
 }
+
+func TestDirectApplicationFolder(t *testing.T) {
+	folder := `C:\Games\CLBB\`
+	if err := validateException("applications", folder); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{`C:\`, `C:\Games\..\`, `C:\Games\ \CLBB\`, `C:\Games\\CLBB\`, `Games\CLBB\`, `\\server\CLBB\`} {
+		if validateException("applications", invalid) == nil {
+			t.Errorf("accepted folder %q", invalid)
+		}
+	}
+	if validateException("russia_applications", folder) == nil {
+		t.Fatal("direct folder accepted for Russia routing")
+	}
+	c := fixture()
+	c.Policy.Applications = []string{folder}
+	config, err := coreConfig(c, "vpn", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range config["routing"].(obj)["rules"].([]any) {
+		rule := item.(obj)
+		processes, ok := rule["process"].([]string)
+		if rule["outboundTag"] == "direct" && ok && len(processes) == 1 &&
+			strings.HasSuffix(strings.ReplaceAll(processes[0], "\\", "/"), "/Games/CLBB/") {
+			return
+		}
+	}
+	t.Fatal("no direct folder rule")
+}
 func TestBaseToggles(t *testing.T) {
 	c := fixture()
 	c.Policy.Disabled = []string{"networks:lan", "networks:linklocal", "ports:discovery"}
