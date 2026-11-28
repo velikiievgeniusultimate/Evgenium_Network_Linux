@@ -1,0 +1,54 @@
+name: Recover Windows release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-release-recovery.yml']
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Windows build run ID on main
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: windows-stable-release
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the source build
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id || '46188917388' }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .path == ".github/workflows/windows.yml" and .head_branch == "main" and .head_repository.full_name == $repo
+          ' <<< "$run"
+          source_sha=$(jq -r .head_sha <<< "$run")
+          git merge-base --is-ancestor "$source_sha" HEAD
+          [[ "$(git show "$source_sha:windows/VERSION")" == "$(cat windows/VERSION)" ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --jq .jobs |
+            jq -e 'any(.[]; .name == "build" and .conclusion == "success")'
+          printf 'run_id=%s\nsource_sha=%s\n' "$RUN_ID" "$source_sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: evgenium-windows-x64
+          path: windows-package
+          run-id: ${{ steps.source.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Publish the tested Windows installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        run: bash .github/scripts/publish-windows.sh windows-package "$SOURCE_SHA"
