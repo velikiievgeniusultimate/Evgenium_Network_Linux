@@ -88,6 +88,17 @@ try{
  if((Exit-IP) -ne $baseline){throw 'Application exception failed'}
  Change-And-Wait 'remove' ([pscustomobject]@{category='applications';value=$curl});Assert-Estonia
  Note 'Application direct exception + removal PASS.'
+ $directFolder=Join-Path $output 'direct-folder'
+ $nested=Join-Path $directFolder 'helpers'
+ $null=New-Item -ItemType Directory -Force $nested
+ $folderCurl=Join-Path $nested 'curl.exe';Copy-Item $curl $folderCurl
+ $folderRule=[pscustomobject]@{category='applications';value=($directFolder+'\')}
+ Change-And-Wait 'add' $folderRule
+ $directIP=(& $folderCurl -4 --noproxy '*' --silent --show-error --max-time 12 'https://api.ipify.org' | Out-String).Trim()
+ if($LASTEXITCODE -ne 0 -or $directIP -ne $baseline){throw 'Direct folder did not cover a nested application'}
+ Assert-Estonia
+ Change-And-Wait 'remove' $folderRule
+ Note 'Direct folder covers nested executable while same basename outside the folder uses VPN PASS.'
  # A process-name fixture exercises the same Windows TUN lookup used for the
  # emulator, without pretending this runner has BlueStacks or Mobile Legends.
  $split=Join-Path $output 'split-egress';$null=New-Item -ItemType Directory -Force $split

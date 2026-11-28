@@ -371,7 +371,7 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 	failures := 0
 	lastNetworkCheck := time.Now()
 	lastRussiaCheck := time.Time{}
-	initialApps := routingApplications(append(append([]string{}, c.Policy.Applications...), russiaApplications(c.Policy)...))
+	initialApps := appPaths(append(append([]string{}, c.Policy.Applications...), russiaApplications(c.Policy)...))
 	sort.Strings(initialApps)
 	lastApplications := strings.Join(initialApps, "\n")
 	tick := func() time.Duration {
@@ -387,11 +387,11 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 				c.LAN = lan
 				changed = true
 			}
-			apps := routingApplications(append(append([]string{}, c.Policy.Applications...), russiaApplications(c.Policy)...))
+			apps := appPaths(append(append([]string{}, c.Policy.Applications...), russiaApplications(c.Policy)...))
 			sort.Strings(apps)
 			signature := strings.Join(apps, "\n")
-			if lastApplications != "" && signature != lastApplications && !changed {
-				// Xray already matches the configured process basename. Newly
+			if signature != lastApplications && !changed {
+				// Xray already matches configured names and folders. Newly
 				// discovered executable paths only change WFP physical guards;
 				// rebuilding TUN here would kill unrelated active connections.
 				luid, checkError := readyTunnelLUID()

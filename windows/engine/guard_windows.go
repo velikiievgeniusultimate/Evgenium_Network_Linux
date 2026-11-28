@@ -74,8 +74,11 @@ func ensureObjects(s *wf.Session) error {
 func appPaths(names []string) []string {
 	found := map[string]bool{}
 	wanted := map[string]bool{}
+	var folders []string
 	for _, s := range names {
-		if filepath.IsAbs(s) {
+		if applicationFolder(s) {
+			folders = append(folders, strings.ToLower(canonicalApplicationFolder(s)))
+		} else if filepath.IsAbs(s) {
 			if _, e := os.Stat(s); e == nil {
 				found[s] = true
 			}
@@ -83,13 +86,21 @@ func appPaths(names []string) []string {
 			wanted[strings.ToLower(s)] = true
 		}
 	}
+	if len(wanted) == 0 && len(folders) == 0 {
+		result := make([]string, 0, len(found))
+		for path := range found {
+			result = append(result, path)
+		}
+		return result
+	}
 	snapshot, e := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if e == nil {
 		defer windows.CloseHandle(snapshot)
 		var entry windows.ProcessEntry32
 		entry.Size = uint32(unsafe.Sizeof(entry))
 		for e = windows.Process32First(snapshot, &entry); e == nil; e = windows.Process32Next(snapshot, &entry) {
-			if !wanted[strings.ToLower(windows.UTF16ToString(entry.ExeFile[:]))] {
+			byName := wanted[strings.ToLower(windows.UTF16ToString(entry.ExeFile[:]))]
+			if !byName && len(folders) == 0 {
 				continue
 			}
 			h, e := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, entry.ProcessID)
@@ -99,7 +110,18 @@ func appPaths(names []string) []string {
 			buf := make([]uint16, 32768)
 			size := uint32(len(buf))
 			if windows.QueryFullProcessImageName(h, 0, &buf[0], &size) == nil {
-				found[windows.UTF16ToString(buf[:size])] = true
+				path := windows.UTF16ToString(buf[:size])
+				if byName {
+					found[path] = true
+				} else {
+					canonical := strings.ToLower(canonicalApplication(path))
+					for _, folder := range folders {
+						if strings.HasPrefix(canonical, folder) {
+							found[path] = true
+							break
+						}
+					}
+				}
 			}
 			windows.CloseHandle(h)
 		}
