@@ -145,6 +145,7 @@ public class Engine extends Service {
       current = "";
       appliedExclusions = "";
       status = "Отключено";
+      VpnWidget.refreshAll(this);
       stopForeground(STOP_FOREGROUND_REMOVE);
       stopSelf();
       return START_NOT_STICKY;
@@ -216,6 +217,7 @@ public class Engine extends Service {
     diagnosing = DiagnosticFlow.isDiagnostic(cmd);
     busy = true;
     cancel = false;
+    VpnWidget.refreshAll(this);
     recovery.start();
     wantedRoute = route >= 0 && route < IDS.length ? route : -1;
     consecutive = 0;
@@ -391,6 +393,7 @@ public class Engine extends Service {
       if (cancel || instance != this) return;
       status = s;
       Log.i("Evgenium", s);
+      VpnWidget.refreshAll(this);
     });
   }
   private static String label(String id) {
@@ -1002,6 +1005,10 @@ public class Engine extends Service {
       running = false;
       verified = false;
       diagnosing = false;
+      current = "";
+      appliedExclusions = "";
+      status = "Отключено";
+      VpnWidget.refreshAll(this);
     }
     cancel = true;
     recovery.stop();

@@ -203,7 +203,12 @@ public class HomeActivity extends Activity {
         Engine.IDS.length, Math.max(0, getPreferences(0).getInt("selected-route", -1) + 1)));
     route.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
       public void onItemSelected(AdapterView<?> p, View v, int position, long id) {
-        getPreferences(0).edit().putInt("selected-route", position - 1).apply();
+        int chosen = position - 1;
+        getPreferences(0).edit().putInt("selected-route", chosen).apply();
+        getSharedPreferences("evgenium", 0).edit()
+            .putInt("wanted-route", chosen)
+            .putBoolean("simple-route-indices", true)
+            .apply();
       }
       public void onNothingSelected(AdapterView<?> p) {}
     });
@@ -234,6 +239,7 @@ public class HomeActivity extends Activity {
     handleDebug(getIntent());
     importReleaseToken(getIntent());
     notificationAction(getIntent());
+    widgetAction(getIntent());
   }
   private boolean enrolled() {
     try {
@@ -339,6 +345,15 @@ public class HomeActivity extends Activity {
       intent.setAction(null); requestStop();
     }
   }
+  private void widgetAction(Intent intent) {
+    if (intent == null) return;
+    String action = intent.getStringExtra("widget-action");
+    if (action == null) return;
+    intent.removeExtra("widget-action");
+    if ("connect".equals(action) && !Engine.running && !enrollingToken && enrolled()) {
+      prepare("connect");
+    }
+  }
   private LinearLayout content(String name) {
     LinearLayout root = frame(name);
     ScrollView scroll = new ScrollView(this);
@@ -425,6 +440,18 @@ public class HomeActivity extends Activity {
     button(c, "Приложения и IP в обход VPN", () -> exclusions("settings"));
     exclusionsSummaryView = title(c, ExclusionPolicy.shortSummary(ExclusionPolicy.load(this)), 13);
     exclusionsSummaryView.setTextColor(MUTED);
+    button(c, "Добавить виджет на рабочий стол", () -> {
+      if (VpnWidget.requestPin(this)) {
+        toast("Подтвердите добавление виджета на рабочем столе");
+      } else {
+        new AlertDialog.Builder(this)
+            .setTitle("Виджет Evgenium VPN")
+            .setMessage("Удерживайте пустое место на главном экране → «Виджеты» → «Evgenium VPN». "
+                + "Виджет растягивается от 1×1 до любого размера и включает VPN в одно нажатие.")
+            .setPositiveButton("Понятно", null)
+            .show();
+      }
+    });
     title(c, "ПОМОЧЬ УЛУЧШИТЬ VPN", 12).setTextColor(MUTED);
     runDiagnostic = button(c, "Полная диагностика", () -> {
       if (Engine.working() || DiagnosticReports.sending)
@@ -1304,6 +1331,7 @@ public class HomeActivity extends Activity {
     super.onNewIntent(i);
     importReleaseToken(i);
     notificationAction(i);
+    widgetAction(i);
     setIntent(i);
     handleDebug(i);
   }

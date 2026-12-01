@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/evgenium_widget_bg_off"
+    android:contentDescription="Включить Evgenium VPN"
+    android:padding="6dp">
+
+    <ImageView
+        android:id="@+id/widget_power_icon"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:layout_centerInParent="true"
+        android:contentDescription="@null"
+        android:src="@drawable/evgenium_widget_power" />
+
+    <ImageView
+        android:id="@+id/widget_status_dot"
+        android:layout_width="7dp"
+        android:layout_height="7dp"
+        android:layout_alignParentEnd="true"
+        android:layout_alignParentTop="true"
+        android:layout_marginEnd="3dp"
+        android:layout_marginTop="3dp"
+        android:contentDescription="@null"
+        android:src="@drawable/evgenium_widget_dot_off" />
+</RelativeLayout>
