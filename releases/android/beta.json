@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "version": "0.2.8-beta",
-  "version_code": 19,
-  "size": 33185780,
-  "sha256": "741fc78722cf9a0579328148decbf2f9d1736328cbed4bf0bb3a39c9b495bb74",
-  "url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.2.8-beta/Evgenium-Android-0.2.8-beta.apk",
-  "sources": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.2.8-beta/Evgenium-Android-0.2.8-beta-sources.tar.gz"
+  "version": "0.2.9-beta",
+  "version_code": 20,
+  "size": 33202164,
+  "sha256": "1af1167530bc4a540b79d6ea9cc496cbb6f495d9270f371ca4e23c417c694b6d",
+  "url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.2.9-beta/Evgenium-Android-0.2.9-beta.apk",
+  "sources": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.2.9-beta/Evgenium-Android-0.2.9-beta-sources.tar.gz"
 }
