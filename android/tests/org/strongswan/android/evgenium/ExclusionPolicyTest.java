@@ -124,6 +124,6 @@ public class ExclusionPolicyTest {
     assertTrue(subnets.contains("192.168.50.0/24"));
     assertTrue(subnets.contains("192.168.1.0/24"));
     assertTrue(subnets.contains("169.254.0.0/16"));
-    assertFalse(subnets.contains("224.0.0.251/32"));
+    assertFalse(subnets.contains("224.0.0.0/4"));
   }
 }

@@ -77,8 +77,8 @@ public final class ExclusionPolicy {
           BASE_NET_DISCOVERY,
           "networks",
           "Обнаружение устройств (mDNS, SSDP, LLMNR)",
-          "224.0.0.251, 224.0.0.252, 239.255.255.250",
-          Arrays.asList("224.0.0.251/32", "224.0.0.252/32", "239.255.255.250/32"))));
+          "Локальный multicast (224.0.0.0/4)",
+          Collections.singletonList("224.0.0.0/4"))));
 
   private static final Set<String> VALID_BASE_KEYS = Collections.unmodifiableSet(new LinkedHashSet<>(
       Arrays.asList(BASE_APP_CAPTIVE_PORTAL, BASE_NET_LAN, BASE_NET_LINKLOCAL, BASE_NET_DISCOVERY)));

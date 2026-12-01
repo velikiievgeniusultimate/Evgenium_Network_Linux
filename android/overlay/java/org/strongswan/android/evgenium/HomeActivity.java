@@ -33,6 +33,7 @@ public class HomeActivity extends Activity {
   private boolean showSystemApps = false;
   private String appSearchQuery = "";
   private volatile List<AppEntry> installedAppsCache;
+  private final Map<String, Drawable> appIconCache = new HashMap<>();
   private volatile boolean loadingApps;
   private boolean editingToken;
   private static volatile boolean enrollingToken;
@@ -796,9 +797,10 @@ public class HomeActivity extends Activity {
   private Button tabButton(String label, boolean active, Runnable onClick) {
     Button b = new Button(this);
     b.setText(label);
-    b.setTextSize(14);
+    b.setTextSize(13);
     b.setAllCaps(false);
     b.setSingleLine(true);
+    b.setEllipsize(android.text.TextUtils.TruncateAt.END);
     b.setTypeface(Typeface.create("sans-serif-medium", 0));
     b.setTextColor(active ? ACCENT_INK : INK);
     b.setBackground(shape(active ? ACCENT : CARD, 10));
@@ -1109,12 +1111,23 @@ public class HomeActivity extends Activity {
     dialog.show();
   }
 
+  private Drawable loadAppIcon(String pkg) {
+    if (appIconCache.containsKey(pkg)) return appIconCache.get(pkg);
+    Drawable icon = null;
+    try {
+      icon = getPackageManager().getApplicationIcon(pkg);
+    } catch (Exception ignored) {
+    }
+    if (appIconCache.size() < 160) appIconCache.put(pkg, icon);
+    return icon;
+  }
+
   private void loadInstalledAppsIfNeeded() {
     if (installedAppsCache != null || loadingApps) return;
     loadingApps = true;
     final String selfPkg = getPackageName();
     new Thread(() -> {
-      List<AppEntry> entries = new ArrayList<>();
+      Map<String, AppEntry> byPackage = new LinkedHashMap<>();
       try {
         PackageManager pm = getPackageManager();
         Set<String> launchable = new HashSet<>();
@@ -1122,39 +1135,58 @@ public class HomeActivity extends Activity {
         launcherIntent.addCategory(Intent.CATEGORY_LAUNCHER);
         List<ResolveInfo> resolved = pm.queryIntentActivities(launcherIntent, 0);
         for (ResolveInfo ri : resolved) {
-          if (ri.activityInfo != null && ri.activityInfo.packageName != null) {
-            launchable.add(ri.activityInfo.packageName);
+          if (ri == null || ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+          String pkg = ri.activityInfo.packageName;
+          if (selfPkg.equals(pkg)
+              || UpdatePolicy.PACKAGE.equals(pkg)
+              || (UpdatePolicy.PACKAGE + ".lab").equals(pkg)) continue;
+          launchable.add(pkg);
+          if (!byPackage.containsKey(pkg)) {
+            String label = pkg;
+            try {
+              CharSequence cs = ri.loadLabel(pm);
+              if (cs != null && cs.length() > 0) label = cs.toString();
+            } catch (Exception ignored) {
+            }
+            ApplicationInfo ai = ri.activityInfo.applicationInfo;
+            boolean isSystem = ai != null
+                && (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
+                && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
+            byPackage.put(pkg, new AppEntry(pkg, label, null, true, isSystem));
           }
         }
-        List<ApplicationInfo> apps = pm.getInstalledApplications(PackageManager.GET_META_DATA);
+        // Use flags=0 (no GET_META_DATA) to avoid Binder TransactionTooLargeException on phones with 400+ packages.
+        List<ApplicationInfo> apps;
+        try {
+          apps = pm.getInstalledApplications(0);
+        } catch (Exception e) {
+          apps = Collections.emptyList();
+        }
         for (ApplicationInfo ai : apps) {
           if (ai == null || ai.packageName == null) continue;
-          if (selfPkg.equals(ai.packageName)
-              || UpdatePolicy.PACKAGE.equals(ai.packageName)
-              || (UpdatePolicy.PACKAGE + ".lab").equals(ai.packageName)) continue;
-          boolean isLaunchable = launchable.contains(ai.packageName);
+          String pkg = ai.packageName;
+          if (selfPkg.equals(pkg)
+              || UpdatePolicy.PACKAGE.equals(pkg)
+              || (UpdatePolicy.PACKAGE + ".lab").equals(pkg)) continue;
+          if (byPackage.containsKey(pkg)) continue;
+          boolean isLaunchable = launchable.contains(pkg);
           boolean isSystem = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
               && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
-          String label;
+          String label = pkg;
           try {
             CharSequence cs = pm.getApplicationLabel(ai);
-            label = (cs == null || cs.length() == 0) ? ai.packageName : cs.toString();
-          } catch (Exception e) {
-            label = ai.packageName;
-          }
-          Drawable icon = null;
-          try {
-            icon = pm.getApplicationIcon(ai);
+            if (cs != null && cs.length() > 0) label = cs.toString();
           } catch (Exception ignored) {
           }
-          entries.add(new AppEntry(ai.packageName, label, icon, isLaunchable, isSystem));
+          byPackage.put(pkg, new AppEntry(pkg, label, null, isLaunchable, isSystem));
         }
-        entries.sort((a, b) -> {
-          int c = a.label.compareToIgnoreCase(b.label);
-          return c != 0 ? c : a.packageName.compareTo(b.packageName);
-        });
       } catch (Exception ignored) {
       }
+      List<AppEntry> entries = new ArrayList<>(byPackage.values());
+      entries.sort((a, b) -> {
+        int c = a.label.compareToIgnoreCase(b.label);
+        return c != 0 ? c : a.packageName.compareTo(b.packageName);
+      });
       installedAppsCache = entries;
       loadingApps = false;
       runOnUiThread(() -> {
@@ -1193,9 +1225,10 @@ public class HomeActivity extends Activity {
       row.setGravity(Gravity.CENTER_VERTICAL);
       row.setPadding(dp(12), dp(9), dp(12), dp(9));
       row.setBackground(shape(CARD, 10));
-      if (app.icon != null) {
+      Drawable rowIcon = app.icon != null ? app.icon : loadAppIcon(app.packageName);
+      if (rowIcon != null) {
         ImageView iv = new ImageView(this);
-        iv.setImageDrawable(app.icon);
+        iv.setImageDrawable(rowIcon);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(34), dp(34));
         ilp.rightMargin = dp(10);
         row.addView(iv, ilp);
