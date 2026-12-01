@@ -3,6 +3,12 @@ package org.strongswan.android.evgenium;
 import android.content.Context;
 import android.net.*;
 import android.os.ParcelFileDescriptor;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.TreeSet;
 /**
  * Never select IMS/emergency/carrier provisioning networks as Internet
  * transport.
@@ -38,6 +44,44 @@ public final class NetworkAccess {
     if (c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
       return "cellular";
     return "other";
+  }
+  public static List<String> localSubnets(Context context, Network network) {
+    if (network == null) return Collections.emptyList();
+    try {
+      ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+      if (cm == null) return Collections.emptyList();
+      NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+      if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+        return Collections.emptyList();
+      }
+      // Carrier cellular interfaces are not a user's local LAN.
+      if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+          && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+          && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+        return Collections.emptyList();
+      }
+      LinkProperties lp = cm.getLinkProperties(network);
+      if (lp == null) return Collections.emptyList();
+      TreeSet<String> result = new TreeSet<>();
+      for (LinkAddress la : lp.getLinkAddresses()) {
+        InetAddress addr = la.getAddress();
+        int prefix = la.getPrefixLength();
+        if (!(addr instanceof Inet4Address)) continue;
+        if (addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+            || addr.isMulticastAddress() || addr.isAnyLocalAddress()) continue;
+        if (prefix < 8 || prefix > 30) continue;
+        byte[] raw = addr.getAddress();
+        long ip = ((raw[0] & 0xFFL) << 24)
+            | ((raw[1] & 0xFFL) << 16)
+            | ((raw[2] & 0xFFL) << 8)
+            | (raw[3] & 0xFFL);
+        ExclusionPolicy.Cidr cidr = new ExclusionPolicy.Cidr(ip, prefix);
+        result.add(cidr.toString());
+      }
+      return new ArrayList<>(result);
+    } catch (Exception ignored) {
+      return Collections.emptyList();
+    }
   }
   public static boolean bind(VpnService service, int fd) {
     Network network = select(service);

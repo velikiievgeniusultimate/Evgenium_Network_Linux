@@ -2,24 +2,38 @@
 package org.strongswan.android.evgenium;
 import android.app.*;
 import android.content.*;
+import android.content.pm.*;
 import android.graphics.*;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.VpnService;
 import android.os.*;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.*;
 
 public class HomeActivity extends Activity {
   private static final int BG = 0xff141217, CARD = 0xff211c24, INK = 0xfffff1e9, MUTED = 0xffbaa8af,
-                           ACCENT = 0xffff586d;
-  private TextView status, deviceName, diagnosticStatus, protectionStatus;
+                           ACCENT = 0xffff586d, ACCENT_INK = 0xff180d13, DANGER_BG = 0xff3a202d,
+                           DANGER_INK = 0xffffad9e;
+  private TextView status, deviceName, diagnosticStatus, protectionStatus, exclusionsSummaryView;
   private EditText token;
   private Spinner route;
   private PowerControl power;
-  private Button runDiagnostic, tokenAction, updateAction;
+  private Button runDiagnostic, tokenAction, updateAction, applyExclusionsButton;
+  private LinearLayout appPickerContainer;
+  private String exclusionsReturnPage = "home";
+  private int exclusionsTab = 0; // 0 = applications, 1 = ip/networks
+  private boolean showBaseExclusions = false;
+  private boolean showSystemApps = false;
+  private String appSearchQuery = "";
+  private volatile List<AppEntry> installedAppsCache;
+  private volatile boolean loadingApps;
   private boolean editingToken;
   private static volatile boolean enrollingToken;
   private boolean permissionPending;
@@ -27,6 +41,22 @@ public class HomeActivity extends Activity {
   private static volatile String enrollmentMessage = "";
   private int observedEnrollment;
   private String pending = "connect", page = "home";
+
+  private static final class AppEntry {
+    final String packageName;
+    final String label;
+    final Drawable icon;
+    final boolean launchable;
+    final boolean system;
+
+    AppEntry(String packageName, String label, Drawable icon, boolean launchable, boolean system) {
+      this.packageName = packageName;
+      this.label = label;
+      this.icon = icon;
+      this.launchable = launchable;
+      this.system = system;
+    }
+  }
   private final Handler ui = new Handler(Looper.getMainLooper());
   private final Runnable refresh = new Runnable() {
     public void run() {
@@ -55,6 +85,15 @@ public class HomeActivity extends Activity {
         textIfChanged(tokenAction, enrollingToken ? "Проверяю…" : editingToken ? "Подтвердить" : "Изменить");
         if (token != null) token.setEnabled(editingToken && !enrollingToken);
         tokenAction.setAlpha(tokenAction.isEnabled() ? 1f : .4f);
+      }
+      if (exclusionsSummaryView != null) {
+        textIfChanged(exclusionsSummaryView, ExclusionPolicy.shortSummary(ExclusionPolicy.load(HomeActivity.this)));
+      }
+      if (applyExclusionsButton != null) {
+        boolean dirty = exclusionsDirty(ExclusionPolicy.load(HomeActivity.this));
+        applyExclusionsButton.setVisibility(dirty ? View.VISIBLE : View.GONE);
+        applyExclusionsButton.setEnabled(dirty && !Engine.working());
+        applyExclusionsButton.setAlpha(applyExclusionsButton.isEnabled() ? 1f : .5f);
       }
       ui.postDelayed(this, 1000);
     }
@@ -87,6 +126,9 @@ public class HomeActivity extends Activity {
     tokenAction = null;
     updateAction = null;
     token = null;
+    exclusionsSummaryView = null;
+    applyExclusionsButton = null;
+    appPickerContainer = null;
     editingToken = false;
     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
     LinearLayout root = column();
@@ -115,7 +157,7 @@ public class HomeActivity extends Activity {
       if (title == null)
         settings();
       else
-        home();
+        navigateBack();
     });
     TextView brand = new TextView(this);
     brand.setText(title == null ? "EVGENIUM / NETWORK" : title);
@@ -167,6 +209,11 @@ public class HomeActivity extends Activity {
     if (state != null) {
       pending = state.getString("pending", "connect");
       permissionPending = state.getBoolean("permission-pending", false);
+      exclusionsReturnPage = state.getString("exclusions-return", "home");
+      exclusionsTab = state.getInt("exclusions-tab", 0);
+      showBaseExclusions = state.getBoolean("show-base-exclusions", false);
+      showSystemApps = state.getBoolean("show-system-apps", false);
+      appSearchQuery = state.getString("app-search-query", "");
     }
     observedEnrollment = state == null ? enrollmentRevision : state.getInt("enrollment-revision", enrollmentRevision);
     home();
@@ -174,6 +221,8 @@ public class HomeActivity extends Activity {
       settings();
     else if (state != null && "diagnostics".equals(state.getString("page")))
       settings();
+    else if (state != null && "exclusions".equals(state.getString("page")))
+      exclusions(exclusionsReturnPage);
     if (!getPreferences(0).getBoolean("notifications-asked", false) && Build.VERSION.SDK_INT >= 33
         && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
             != getPackageManager().PERMISSION_GRANTED)
@@ -244,6 +293,34 @@ public class HomeActivity extends Activity {
     title(card, "СОСТОЯНИЕ СОЕДИНЕНИЯ", 11).setTextColor(MUTED);
     status = title(card, Engine.status, 19);
     status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    LinearLayout exclCard = column();
+    exclCard.setPadding(dp(18), dp(14), dp(18), dp(14));
+    exclCard.setBackground(shape(CARD, 14));
+    LinearLayout.LayoutParams exclLp = new LinearLayout.LayoutParams(-1, -2);
+    exclLp.topMargin = dp(12);
+    bottom.addView(exclCard, exclLp);
+    LinearLayout exclRow = new LinearLayout(this);
+    exclRow.setGravity(Gravity.CENTER_VERTICAL);
+    LinearLayout exclText = column();
+    TextView exclTitle = new TextView(this);
+    exclTitle.setText("Исключения (в обход VPN)");
+    exclTitle.setTextSize(15);
+    exclTitle.setTypeface(Typeface.create("sans-serif-medium", 0));
+    exclTitle.setTextColor(INK);
+    exclText.addView(exclTitle);
+    exclusionsSummaryView = new TextView(this);
+    exclusionsSummaryView.setText(ExclusionPolicy.shortSummary(ExclusionPolicy.load(this)));
+    exclusionsSummaryView.setTextSize(12);
+    exclusionsSummaryView.setTextColor(MUTED);
+    exclText.addView(exclusionsSummaryView);
+    exclRow.addView(exclText, new LinearLayout.LayoutParams(0, -2, 1));
+    TextView chevron = new TextView(this);
+    chevron.setText("›");
+    chevron.setTextSize(24);
+    chevron.setTextColor(ACCENT);
+    exclRow.addView(chevron);
+    exclCard.addView(exclRow);
+    exclCard.setOnClickListener(v -> exclusions("home"));
     title(bottom, "Тестовая версия · " + version(), 12).setTextColor(MUTED);
   }
   private void requestStop() {
@@ -343,6 +420,10 @@ public class HomeActivity extends Activity {
     c.addView(route, new LinearLayout.LayoutParams(-1, dp(54)));
     button(c, "Повторить замер маршрутов", () -> confirmTests(false));
     button(c, "Результаты проверки маршрутов", () -> textDialog("Порядок маршрутов", results()));
+    title(c, "ИСКЛЮЧЕНИЯ ИЗ VPN", 12).setTextColor(MUTED);
+    button(c, "Приложения и IP в обход VPN", () -> exclusions("settings"));
+    exclusionsSummaryView = title(c, ExclusionPolicy.shortSummary(ExclusionPolicy.load(this)), 13);
+    exclusionsSummaryView.setTextColor(MUTED);
     title(c, "ПОМОЧЬ УЛУЧШИТЬ VPN", 12).setTextColor(MUTED);
     runDiagnostic = button(c, "Полная диагностика", () -> {
       if (Engine.working() || DiagnosticReports.sending)
@@ -570,13 +651,609 @@ public class HomeActivity extends Activity {
     state.putInt("enrollment-revision", observedEnrollment);
     state.putString("pending", pending);
     state.putBoolean("permission-pending", permissionPending);
+    state.putString("exclusions-return", exclusionsReturnPage);
+    state.putInt("exclusions-tab", exclusionsTab);
+    state.putBoolean("show-base-exclusions", showBaseExclusions);
+    state.putBoolean("show-system-apps", showSystemApps);
+    state.putString("app-search-query", appSearchQuery);
     super.onSaveInstanceState(state);
   }
   @Override
   public void onBackPressed() { navigateBack(); }
   private void navigateBack() {
-    if (!"home".equals(page)) home();
+    if ("exclusions".equals(page)) {
+      applyExclusionsNow(true);
+      if ("settings".equals(exclusionsReturnPage)) settings();
+      else home();
+    } else if (!"home".equals(page)) home();
     else finish(); // leaving the screen does not stop the VPN service
+  }
+
+  private boolean exclusionsDirty(ExclusionPolicy.State policy) {
+    return Engine.running
+        && !Engine.appliedExclusions.isEmpty()
+        && !Engine.appliedExclusions.equals(policy.fingerprint());
+  }
+
+  private void applyExclusionsNow(boolean silentIfClean) {
+    ExclusionPolicy.State policy = ExclusionPolicy.load(this);
+    if (!exclusionsDirty(policy)) {
+      if (!silentIfClean) toast("Исключения уже применены");
+      return;
+    }
+    if (Engine.working()) {
+      toast("Новые исключения применятся после завершения текущей операции");
+      return;
+    }
+    toast("Применяю обновлённые исключения…");
+    command("apply-exclusions");
+  }
+
+  private void saveExclusions(ExclusionPolicy.State next, boolean rerenderFull) {
+    try {
+      ExclusionPolicy.save(this, next);
+      if (rerenderFull) {
+        exclusions(exclusionsReturnPage);
+      } else {
+        updateApplyExclusionsBanner(next);
+        renderAppPicker(next);
+      }
+    } catch (Exception e) {
+      toast("Не удалось сохранить исключения");
+    }
+  }
+
+  private void updateApplyExclusionsBanner(ExclusionPolicy.State policy) {
+    if (applyExclusionsButton != null) {
+      boolean dirty = exclusionsDirty(policy);
+      applyExclusionsButton.setVisibility(dirty ? View.VISIBLE : View.GONE);
+      applyExclusionsButton.setEnabled(dirty && !Engine.working());
+      applyExclusionsButton.setAlpha(applyExclusionsButton.isEnabled() ? 1f : .5f);
+    }
+  }
+
+  private void exclusions(String returnTo) {
+    exclusionsReturnPage = returnTo == null ? "home" : returnTo;
+    page = "exclusions";
+    ExclusionPolicy.State policy = ExclusionPolicy.load(this);
+    LinearLayout c = content("Исключения");
+
+    TextView intro = title(c,
+        "Выбранные приложения и IP-адреса идут через стандартный интернет в обход VPN. "
+            + "Оба списка работают одновременно; остальной трафик защищён VPN.",
+        13);
+    intro.setTextColor(MUTED);
+
+    if (Protection.lockdown(this)) {
+      LinearLayout warn = column();
+      warn.setPadding(dp(14), dp(12), dp(14), dp(12));
+      warn.setBackground(shape(DANGER_BG, 10));
+      TextView wt = new TextView(this);
+      wt.setText("Включена системная блокировка соединений без VPN: Android может блокировать "
+          + "прямой доступ исключённых приложений и адресов.");
+      wt.setTextSize(13);
+      wt.setTextColor(DANGER_INK);
+      warn.addView(wt);
+      LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(-1, -2);
+      wlp.topMargin = dp(6);
+      c.addView(warn, wlp);
+    }
+
+    applyExclusionsButton = new Button(this);
+    applyExclusionsButton.setText("Применить изменения к VPN");
+    applyExclusionsButton.setTextSize(15);
+    applyExclusionsButton.setAllCaps(false);
+    applyExclusionsButton.setTypeface(Typeface.create("sans-serif-medium", 0));
+    applyExclusionsButton.setTextColor(ACCENT_INK);
+    applyExclusionsButton.setBackground(shape(ACCENT, 12));
+    applyExclusionsButton.setMinHeight(dp(50));
+    applyExclusionsButton.setPadding(dp(16), dp(10), dp(16), dp(10));
+    LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(-1, -2);
+    applyLp.topMargin = dp(10);
+    c.addView(applyExclusionsButton, applyLp);
+    applyExclusionsButton.setOnClickListener(v -> {
+      applyExclusionsNow(false);
+      exclusions(exclusionsReturnPage);
+    });
+    updateApplyExclusionsBanner(policy);
+
+    // 2-tab selector: Applications | IP & Subnets
+    LinearLayout tabs = new LinearLayout(this);
+    LinearLayout.LayoutParams tabsLp = new LinearLayout.LayoutParams(-1, -2);
+    tabsLp.topMargin = dp(14);
+    tabsLp.bottomMargin = dp(6);
+    c.addView(tabs, tabsLp);
+
+    Button appsTab = tabButton(
+        "Приложения (" + policy.applications.size() + ")", exclusionsTab == 0, () -> {
+          if (exclusionsTab != 0) {
+            exclusionsTab = 0;
+            exclusions(exclusionsReturnPage);
+          }
+        });
+    LinearLayout.LayoutParams leftTab = new LinearLayout.LayoutParams(0, dp(46), 1);
+    leftTab.rightMargin = dp(6);
+    tabs.addView(appsTab, leftTab);
+
+    Button netsTab = tabButton(
+        "IP и подсети (" + policy.networks.size() + ")", exclusionsTab == 1, () -> {
+          if (exclusionsTab != 1) {
+            exclusionsTab = 1;
+            exclusions(exclusionsReturnPage);
+          }
+        });
+    LinearLayout.LayoutParams rightTab = new LinearLayout.LayoutParams(0, dp(46), 1);
+    rightTab.leftMargin = dp(6);
+    tabs.addView(netsTab, rightTab);
+
+    if (exclusionsTab == 0) {
+      renderApplicationsTab(c, policy);
+    } else {
+      renderNetworksTab(c, policy);
+    }
+  }
+
+  private Button tabButton(String label, boolean active, Runnable onClick) {
+    Button b = new Button(this);
+    b.setText(label);
+    b.setTextSize(14);
+    b.setAllCaps(false);
+    b.setSingleLine(true);
+    b.setTypeface(Typeface.create("sans-serif-medium", 0));
+    b.setTextColor(active ? ACCENT_INK : INK);
+    b.setBackground(shape(active ? ACCENT : CARD, 10));
+    b.setPadding(dp(8), 0, dp(8), 0);
+    b.setOnClickListener(v -> onClick.run());
+    return b;
+  }
+
+  private void renderApplicationsTab(LinearLayout c, ExclusionPolicy.State policy) {
+    title(c, "ВАШИ ИСКЛЮЧЕНИЯ", 12).setTextColor(MUTED);
+    if (policy.applications.isEmpty()) {
+      TextView empty = title(c, "Ваших исключений пока нет", 14);
+      empty.setTextColor(MUTED);
+    } else {
+      PackageManager pm = getPackageManager();
+      for (String pkg : policy.applications) {
+        String appLabel = pkg;
+        Drawable icon = null;
+        try {
+          ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+          CharSequence cs = pm.getApplicationLabel(ai);
+          if (cs != null && cs.length() > 0) appLabel = cs.toString();
+          icon = pm.getApplicationIcon(ai);
+        } catch (Exception ignored) {
+        }
+        addExcludedAppRow(c, appLabel, pkg, icon, () ->
+            saveExclusions(ExclusionPolicy.load(this).removeApplication(pkg), true));
+      }
+    }
+
+    addBaseExclusionsSection(c, policy, ExclusionPolicy.BASE_APPLICATIONS, Collections.emptyList());
+
+    title(c, "ВЫБРАТЬ ПРИЛОЖЕНИЕ", 12).setTextColor(MUTED);
+    EditText search = new EditText(this);
+    search.setSingleLine(true);
+    search.setTextSize(14);
+    search.setTextColor(INK);
+    search.setHintTextColor(MUTED);
+    search.setHint("Поиск по названию или пакету");
+    search.setText(appSearchQuery);
+    search.setPadding(dp(12), dp(10), dp(12), dp(10));
+    search.setBackground(shape(CARD, 8));
+    c.addView(search, new LinearLayout.LayoutParams(-1, dp(48)));
+    search.addTextChangedListener(new TextWatcher() {
+      public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+      public void onTextChanged(CharSequence s, int start, int before, int count) {}
+      public void afterTextChanged(Editable s) {
+        appSearchQuery = s == null ? "" : s.toString();
+        renderAppPicker(ExclusionPolicy.load(HomeActivity.this));
+      }
+    });
+
+    LinearLayout toolsRow = new LinearLayout(this);
+    toolsRow.setGravity(Gravity.CENTER_VERTICAL);
+    LinearLayout.LayoutParams toolsLp = new LinearLayout.LayoutParams(-1, -2);
+    toolsLp.topMargin = dp(8);
+    c.addView(toolsRow, toolsLp);
+
+    Switch sysSwitch = new Switch(this);
+    sysSwitch.setText("Системные приложения");
+    sysSwitch.setTextColor(MUTED);
+    sysSwitch.setTextSize(13);
+    sysSwitch.setChecked(showSystemApps);
+    sysSwitch.setOnCheckedChangeListener((btn, checked) -> {
+      showSystemApps = checked;
+      renderAppPicker(ExclusionPolicy.load(this));
+    });
+    toolsRow.addView(sysSwitch, new LinearLayout.LayoutParams(0, -2, 1));
+
+    Button manualPkg = new Button(this);
+    manualPkg.setText("+ Пакет");
+    manualPkg.setAllCaps(false);
+    manualPkg.setTextSize(13);
+    manualPkg.setTextColor(INK);
+    manualPkg.setBackground(shape(CARD, 8));
+    manualPkg.setPadding(dp(12), dp(6), dp(12), dp(6));
+    manualPkg.setOnClickListener(v -> promptAddPackage());
+    toolsRow.addView(manualPkg, new LinearLayout.LayoutParams(-2, dp(40)));
+
+    appPickerContainer = column();
+    LinearLayout.LayoutParams pickerLp = new LinearLayout.LayoutParams(-1, -2);
+    pickerLp.topMargin = dp(8);
+    c.addView(appPickerContainer, pickerLp);
+
+    renderAppPicker(policy);
+    loadInstalledAppsIfNeeded();
+  }
+
+  private void renderNetworksTab(LinearLayout c, ExclusionPolicy.State policy) {
+    TextView hint = title(c,
+        "Добавьте IPv4-адрес или подсеть (например 77.88.8.8 или 192.168.1.0/24). "
+            + "Подключения к ним пойдут напрямую, даже у приложений внутри VPN.",
+        13);
+    hint.setTextColor(MUTED);
+
+    LinearLayout inputRow = new LinearLayout(this);
+    inputRow.setGravity(Gravity.CENTER_VERTICAL);
+    EditText ipField = new EditText(this);
+    ipField.setSingleLine(true);
+    ipField.setTextSize(14);
+    ipField.setTextColor(INK);
+    ipField.setHintTextColor(MUTED);
+    ipField.setHint("77.88.8.8 или 192.168.1.0/24");
+    ipField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+    ipField.setPadding(dp(12), dp(8), dp(12), dp(8));
+    ipField.setBackground(shape(CARD, 8));
+    inputRow.addView(ipField, new LinearLayout.LayoutParams(0, dp(52), 1));
+
+    Button addBtn = new Button(this);
+    addBtn.setText("Добавить");
+    addBtn.setAllCaps(false);
+    addBtn.setTextSize(14);
+    addBtn.setTypeface(Typeface.create("sans-serif-medium", 0));
+    addBtn.setTextColor(ACCENT_INK);
+    addBtn.setBackground(shape(ACCENT, 10));
+    addBtn.setPadding(dp(14), 0, dp(14), 0);
+    LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(-2, dp(52));
+    addLp.leftMargin = dp(8);
+    inputRow.addView(addBtn, addLp);
+    addBtn.setOnClickListener(v -> {
+      try {
+        ExclusionPolicy.State next = ExclusionPolicy.load(this).addNetwork(ipField.getText().toString());
+        saveExclusions(next, true);
+      } catch (IllegalArgumentException e) {
+        ipField.requestFocus();
+        ipField.setError(e.getMessage());
+      }
+    });
+    c.addView(inputRow, new LinearLayout.LayoutParams(-1, dp(52)));
+
+    title(c, "ВАШИ ИСКЛЮЧЕНИЯ", 12).setTextColor(MUTED);
+    if (policy.networks.isEmpty()) {
+      TextView empty = title(c, "Ваших исключений пока нет", 14);
+      empty.setTextColor(MUTED);
+    } else {
+      for (String cidr : policy.networks) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(10), dp(12), dp(10));
+        row.setBackground(shape(CARD, 10));
+        TextView label = new TextView(this);
+        label.setText(cidr);
+        label.setTextSize(15);
+        label.setTypeface(Typeface.MONOSPACE);
+        label.setTextColor(INK);
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        Button del = smallDangerButton("Удалить", () ->
+            saveExclusions(ExclusionPolicy.load(this).removeNetwork(cidr), true));
+        row.addView(del, new LinearLayout.LayoutParams(-2, dp(38)));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+        rlp.topMargin = dp(8);
+        c.addView(row, rlp);
+      }
+    }
+
+    List<String> currentLan = NetworkAccess.localSubnets(this, NetworkAccess.select(this));
+    addBaseExclusionsSection(c, policy, ExclusionPolicy.BASE_NETWORKS, currentLan);
+  }
+
+  private void addBaseExclusionsSection(
+      LinearLayout parent,
+      ExclusionPolicy.State policy,
+      List<ExclusionPolicy.BaseRule> rules,
+      List<String> currentLan) {
+    LinearLayout toggleCard = new LinearLayout(this);
+    toggleCard.setGravity(Gravity.CENTER_VERTICAL);
+    toggleCard.setPadding(dp(14), dp(10), dp(14), dp(10));
+    toggleCard.setBackground(shape(CARD, 10));
+    LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
+    tlp.topMargin = dp(16);
+    parent.addView(toggleCard, tlp);
+
+    Switch showSwitch = new Switch(this);
+    showSwitch.setText("Отобразить базовые исключения");
+    showSwitch.setTextSize(14);
+    showSwitch.setTextColor(INK);
+    showSwitch.setChecked(showBaseExclusions);
+    toggleCard.addView(showSwitch, new LinearLayout.LayoutParams(-1, -2));
+
+    LinearLayout baseBox = column();
+    baseBox.setVisibility(showBaseExclusions ? View.VISIBLE : View.GONE);
+    parent.addView(baseBox, new LinearLayout.LayoutParams(-1, -2));
+
+    showSwitch.setOnCheckedChangeListener((btn, checked) -> {
+      showBaseExclusions = checked;
+      baseBox.setVisibility(checked ? View.VISIBLE : View.GONE);
+    });
+
+    for (ExclusionPolicy.BaseRule rule : rules) {
+      LinearLayout row = new LinearLayout(this);
+      row.setGravity(Gravity.CENTER_VERTICAL);
+      row.setPadding(dp(14), dp(10), dp(12), dp(10));
+      row.setBackground(shape(CARD, 10));
+
+      LinearLayout textCol = column();
+      TextView lbl = new TextView(this);
+      lbl.setText(rule.label);
+      lbl.setTextSize(14);
+      lbl.setTextColor(INK);
+      textCol.addView(lbl);
+
+      String detailText = rule.detail;
+      if (ExclusionPolicy.BASE_NET_LAN.equals(rule.key) && currentLan != null && !currentLan.isEmpty()) {
+        detailText = "Текущая локальная сеть: " + String.join(", ", currentLan);
+      }
+      TextView sub = new TextView(this);
+      sub.setText(detailText);
+      sub.setTextSize(12);
+      sub.setTextColor(MUTED);
+      textCol.addView(sub);
+
+      row.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1));
+
+      Switch ruleSwitch = new Switch(this);
+      ruleSwitch.setChecked(policy.isBaseEnabled(rule.key));
+      ruleSwitch.setOnCheckedChangeListener((btn, enabled) -> {
+        ExclusionPolicy.State next = ExclusionPolicy.load(this).setBaseEnabled(rule.key, enabled);
+        saveExclusions(next, false);
+      });
+      LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, -2);
+      slp.leftMargin = dp(8);
+      row.addView(ruleSwitch, slp);
+
+      LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+      rlp.topMargin = dp(8);
+      baseBox.addView(row, rlp);
+    }
+
+    TextView note = title(baseBox,
+        "Вы можете выключить любое базовое правило. Скрытие списка не меняет его состояние.",
+        12);
+    note.setTextColor(MUTED);
+  }
+
+  private void addExcludedAppRow(
+      LinearLayout parent, String label, String pkg, Drawable icon, Runnable onRemove) {
+    LinearLayout row = new LinearLayout(this);
+    row.setGravity(Gravity.CENTER_VERTICAL);
+    row.setPadding(dp(12), dp(10), dp(12), dp(10));
+    row.setBackground(shape(CARD, 10));
+    if (icon != null) {
+      ImageView iv = new ImageView(this);
+      iv.setImageDrawable(icon);
+      LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(34), dp(34));
+      ilp.rightMargin = dp(10);
+      row.addView(iv, ilp);
+    }
+    LinearLayout textCol = column();
+    TextView nameView = new TextView(this);
+    nameView.setText(label);
+    nameView.setTextSize(14);
+    nameView.setTextColor(INK);
+    nameView.setSingleLine(true);
+    nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    textCol.addView(nameView);
+    TextView pkgView = new TextView(this);
+    pkgView.setText(pkg);
+    pkgView.setTextSize(11);
+    pkgView.setTextColor(MUTED);
+    pkgView.setSingleLine(true);
+    pkgView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+    textCol.addView(pkgView);
+    row.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1));
+    Button del = smallDangerButton("Удалить", onRemove);
+    LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, dp(38));
+    dlp.leftMargin = dp(8);
+    row.addView(del, dlp);
+    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+    rlp.topMargin = dp(8);
+    parent.addView(row, rlp);
+  }
+
+  private Button smallDangerButton(String text, Runnable onClick) {
+    Button b = new Button(this);
+    b.setText(text);
+    b.setAllCaps(false);
+    b.setTextSize(12);
+    b.setTextColor(DANGER_INK);
+    b.setBackground(shape(DANGER_BG, 8));
+    b.setPadding(dp(12), 0, dp(12), 0);
+    b.setOnClickListener(v -> onClick.run());
+    return b;
+  }
+
+  private void promptAddPackage() {
+    EditText field = new EditText(this);
+    field.setSingleLine(true);
+    field.setHint("ru.sberbankmobile");
+    field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+    AlertDialog dialog = new AlertDialog.Builder(this)
+        .setTitle("Добавить пакет вручную")
+        .setMessage("Введите точное имя пакета Android для обхода VPN.")
+        .setView(field)
+        .setNegativeButton("Отмена", null)
+        .setPositiveButton("Добавить", null)
+        .create();
+    dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+      try {
+        ExclusionPolicy.State next = ExclusionPolicy.load(this)
+            .addApplication(field.getText().toString(), getPackageName());
+        dialog.dismiss();
+        saveExclusions(next, true);
+      } catch (IllegalArgumentException e) {
+        field.requestFocus();
+        field.setError(e.getMessage());
+      }
+    }));
+    dialog.show();
+  }
+
+  private void loadInstalledAppsIfNeeded() {
+    if (installedAppsCache != null || loadingApps) return;
+    loadingApps = true;
+    final String selfPkg = getPackageName();
+    new Thread(() -> {
+      List<AppEntry> entries = new ArrayList<>();
+      try {
+        PackageManager pm = getPackageManager();
+        Set<String> launchable = new HashSet<>();
+        Intent launcherIntent = new Intent(Intent.ACTION_MAIN, null);
+        launcherIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> resolved = pm.queryIntentActivities(launcherIntent, 0);
+        for (ResolveInfo ri : resolved) {
+          if (ri.activityInfo != null && ri.activityInfo.packageName != null) {
+            launchable.add(ri.activityInfo.packageName);
+          }
+        }
+        List<ApplicationInfo> apps = pm.getInstalledApplications(PackageManager.GET_META_DATA);
+        for (ApplicationInfo ai : apps) {
+          if (ai == null || ai.packageName == null) continue;
+          if (selfPkg.equals(ai.packageName)
+              || UpdatePolicy.PACKAGE.equals(ai.packageName)
+              || (UpdatePolicy.PACKAGE + ".lab").equals(ai.packageName)) continue;
+          boolean isLaunchable = launchable.contains(ai.packageName);
+          boolean isSystem = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
+              && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
+          String label;
+          try {
+            CharSequence cs = pm.getApplicationLabel(ai);
+            label = (cs == null || cs.length() == 0) ? ai.packageName : cs.toString();
+          } catch (Exception e) {
+            label = ai.packageName;
+          }
+          Drawable icon = null;
+          try {
+            icon = pm.getApplicationIcon(ai);
+          } catch (Exception ignored) {
+          }
+          entries.add(new AppEntry(ai.packageName, label, icon, isLaunchable, isSystem));
+        }
+        entries.sort((a, b) -> {
+          int c = a.label.compareToIgnoreCase(b.label);
+          return c != 0 ? c : a.packageName.compareTo(b.packageName);
+        });
+      } catch (Exception ignored) {
+      }
+      installedAppsCache = entries;
+      loadingApps = false;
+      runOnUiThread(() -> {
+        if (!isDestroyed() && !isFinishing() && "exclusions".equals(page) && exclusionsTab == 0) {
+          renderAppPicker(ExclusionPolicy.load(HomeActivity.this));
+        }
+      });
+    }, "evgenium-apps").start();
+  }
+
+  private void renderAppPicker(ExclusionPolicy.State policy) {
+    if (appPickerContainer == null) return;
+    appPickerContainer.removeAllViews();
+    List<AppEntry> all = installedAppsCache;
+    if (all == null) {
+      TextView loading = title(appPickerContainer, "Загружаю список приложений…", 13);
+      loading.setTextColor(MUTED);
+      return;
+    }
+    String needle = appSearchQuery == null ? "" : appSearchQuery.trim().toLowerCase(Locale.ROOT);
+    Set<String> excluded = new HashSet<>(policy.applications);
+    int limit = needle.isEmpty() ? 60 : 80;
+    int shown = 0;
+    int totalMatched = 0;
+    for (AppEntry app : all) {
+      if (!showSystemApps && !app.launchable) continue;
+      if (!needle.isEmpty()
+          && !app.label.toLowerCase(Locale.ROOT).contains(needle)
+          && !app.packageName.toLowerCase(Locale.ROOT).contains(needle)) continue;
+      totalMatched++;
+      if (shown >= limit) continue;
+      shown++;
+      boolean isExcluded = excluded.contains(app.packageName);
+
+      LinearLayout row = new LinearLayout(this);
+      row.setGravity(Gravity.CENTER_VERTICAL);
+      row.setPadding(dp(12), dp(9), dp(12), dp(9));
+      row.setBackground(shape(CARD, 10));
+      if (app.icon != null) {
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(app.icon);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        ilp.rightMargin = dp(10);
+        row.addView(iv, ilp);
+      }
+      LinearLayout textCol = column();
+      TextView nameView = new TextView(this);
+      nameView.setText(app.label);
+      nameView.setTextSize(14);
+      nameView.setTextColor(INK);
+      nameView.setSingleLine(true);
+      nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+      textCol.addView(nameView);
+      TextView pkgView = new TextView(this);
+      pkgView.setText(app.packageName);
+      pkgView.setTextSize(11);
+      pkgView.setTextColor(MUTED);
+      pkgView.setSingleLine(true);
+      pkgView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+      textCol.addView(pkgView);
+      row.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1));
+
+      Button actionBtn = new Button(this);
+      actionBtn.setAllCaps(false);
+      actionBtn.setTextSize(12);
+      actionBtn.setPadding(dp(12), 0, dp(12), 0);
+      if (isExcluded) {
+        actionBtn.setText("В обходе ✓");
+        actionBtn.setTextColor(ACCENT_INK);
+        actionBtn.setBackground(shape(ACCENT, 8));
+      } else {
+        actionBtn.setText("В обход");
+        actionBtn.setTextColor(INK);
+        actionBtn.setBackground(shape(0xff29202b, 8));
+      }
+      actionBtn.setOnClickListener(v -> {
+        ExclusionPolicy.State cur = ExclusionPolicy.load(this);
+        ExclusionPolicy.State next = cur.applications.contains(app.packageName)
+            ? cur.removeApplication(app.packageName)
+            : cur.addApplication(app.packageName, getPackageName());
+        saveExclusions(next, true);
+      });
+      LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, dp(38));
+      blp.leftMargin = dp(8);
+      row.addView(actionBtn, blp);
+
+      LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+      rlp.topMargin = dp(6);
+      appPickerContainer.addView(row, rlp);
+    }
+    if (totalMatched == 0) {
+      TextView none = title(appPickerContainer, "Приложения не найдены", 13);
+      none.setTextColor(MUTED);
+    } else if (totalMatched > shown) {
+      TextView more = title(appPickerContainer,
+          "Показано " + shown + " из " + totalMatched + " — уточните поиск, чтобы увидеть остальные.",
+          12);
+      more.setTextColor(MUTED);
+    }
   }
   @Override
   protected void onResume() {

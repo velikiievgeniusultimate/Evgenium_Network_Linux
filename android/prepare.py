@@ -11,7 +11,7 @@ for path in (root/'overlay').rglob('*'):
  if path.is_file():target=main/path.relative_to(root/'overlay');target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(path,target)
 for path in (root/'tests').rglob('*.java'):
  target=app/'src/test/java'/path.relative_to(root/'tests');target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(path,target)
-f=app/'build.gradle';s=original(f).replace('applicationId "org.strongswan.android"','applicationId "'+package+'"').replace('minSdkVersion 21','minSdkVersion 26').replace('versionCode 96','versionCode 19').replace('versionName "2.6.2"','versionName "0.2.8-beta"');abis=os.environ.get('EVG_ANDROID_ABIS','arm64-v8a armeabi-v7a x86_64').split();assert set(abis)<= {'arm64-v8a','armeabi-v7a','x86_64'};s=s.replace("arguments '-j' + Runtime.runtime.availableProcessors()","arguments '-j4'\n                abiFilters "+', '.join(repr(x) for x in abis));s=s.replace("dependencies {", "dependencies {\n    implementation 'org.conscrypt:conscrypt-android:2.7.0'")
+f=app/'build.gradle';s=original(f).replace('applicationId "org.strongswan.android"','applicationId "'+package+'"').replace('minSdkVersion 21','minSdkVersion 26').replace('versionCode 96','versionCode 20').replace('versionName "2.6.2"','versionName "0.2.9-beta"');abis=os.environ.get('EVG_ANDROID_ABIS','arm64-v8a armeabi-v7a x86_64').split();assert set(abis)<= {'arm64-v8a','armeabi-v7a','x86_64'};s=s.replace("arguments '-j' + Runtime.runtime.availableProcessors()","arguments '-j4'\n                abiFilters "+', '.join(repr(x) for x in abis));s=s.replace("dependencies {", "dependencies {\n    implementation 'org.conscrypt:conscrypt-android:2.7.0'")
 s=s.replace('defaultConfig {', 'defaultConfig {\n        ndk { abiFilters '+', '.join(repr(x) for x in abis)+' }', 1)
 f.write_text(s)
 f=main/'jni/Android.mk';f.write_text(original(f).replace('-DHAVE_STDBOOL_H', '-DHAVE_STDBOOL_H -DHAVE_SIGWAITINFO'))
@@ -21,9 +21,9 @@ s=s.replace('android:label="@string/app_name"','android:label="'+('Evgenium Netw
 s=s.replace('    </application>','        <activity android:name=".ui.MainActivity" android:exported="false" />\n        <service android:name=".evgenium.Engine" android:exported="false" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="VPN connection orchestration and consented route testing" /></service>\n    </application>')
 s=s.replace('    </application>', '    </application>\n    <uses-permission android:name="android.permission.WAKE_LOCK" />')
 s=s.replace('    </application>', '        <provider android:name="androidx.core.content.FileProvider" android:authorities="'+package+'.updates" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" /></provider>\n    </application>')
-s=s.replace('</manifest>', '<queries><package android:name="com.evgenium.network" /></queries>\n</manifest>')
+s=s.replace('</manifest>', '<queries><package android:name="com.evgenium.network" /><intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent></queries>\n</manifest>')
 s=s.replace('</manifest>', '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    </manifest>')
-for permission in ('READ_EXTERNAL_STORAGE','SYSTEM_ALERT_WINDOW','QUERY_ALL_PACKAGES'):
+for permission in ('READ_EXTERNAL_STORAGE','SYSTEM_ALERT_WINDOW'):
  s=re.sub(r'<uses-permission android:name="android.permission.'+permission+r'"[^>]*/>', '', s)
 # Keep upstream native namespace; use a distinct application ID and component names.
 s=s.replace('android:name=".','android:name="org.strongswan.android.')
@@ -117,4 +117,4 @@ generated=src.parent/'strongswan-6.0.3'
 for name in ('Android.common.mk','src/libstrongswan/crypto/proposal/proposal_keywords_static.c','src/libstrongswan/crypto/proposal/proposal_keywords_static.h','src/libstrongswan/asn1/oid.c','src/libstrongswan/asn1/oid.h','src/libstrongswan/settings/settings_parser.c','src/libstrongswan/settings/settings_parser.h','src/libstrongswan/settings/settings_lexer.c','src/libstrongswan/settings/settings_lexer.h'):
  source=generated/name
  if source.exists():shutil.copyfile(source,src/name)
-print('Prepared Evgenium Android 0.2.8 beta')
+print('Prepared Evgenium Android 0.2.9 beta')

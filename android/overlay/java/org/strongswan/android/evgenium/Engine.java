@@ -25,6 +25,7 @@ public class Engine extends Service {
       "Эстония · EvgeniumTunnel", "EvgeniumTunnel · HSVDS → Эстония"};
   public static volatile String status = "Не подключено";
   public static volatile String current = "";
+  public static volatile String appliedExclusions = "";
   public static volatile boolean running, verified, diagnosing;
   private static volatile Engine instance;
   public static boolean working() {
@@ -142,10 +143,66 @@ public class Engine extends Service {
       startService(
           new Intent(this, CharonVpnService.class).setAction(CharonVpnService.DISCONNECT_ACTION));
       current = "";
+      appliedExclusions = "";
       status = "Отключено";
       stopForeground(STOP_FOREGROUND_REMOVE);
       stopSelf();
       return START_NOT_STICKY;
+    }
+    if ("apply-exclusions".equals(cmd)) {
+      if (!running) {
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+        return START_NOT_STICKY;
+      }
+      if (busy) {
+        set("Новые исключения применятся после завершения текущей операции");
+        return START_STICKY;
+      }
+      verified = false;
+      busy = true;
+      cancel = false;
+      consecutive = 0;
+      final long mineApply = ++generation;
+      connectionGuard.activate(mineApply);
+      stableRoute.reset();
+      final int activeRoute = routeIndex(current);
+      worker.execute(() -> {
+        try {
+          beginNetwork();
+          set("Применяю исключения…");
+          if (activeRoute >= 0) {
+            try {
+              connectRoute(activeRoute);
+            } catch (Exception e) {
+              if (cancel) throw e;
+              checkNetwork();
+              if (wantedRoute >= 0) noRoutes();
+              else connectRanked(best());
+            }
+          } else {
+            connectWanted(false);
+          }
+        } catch (NetworkChanged e) {
+          if (!cancel && instance == this && mineApply == generation) {
+            verified = false;
+            connectedNetwork = null;
+            scheduleRecovery("Ожидаю доступную сеть");
+          }
+        } catch (Exception e) {
+          if (!cancel && instance == this && mineApply == generation) {
+            verified = false;
+            scheduleRecovery(UserMessages.connection(safe(e)));
+          }
+        } finally {
+          busy = false;
+          if (!cancel && mineApply == generation) {
+            nextHealthAt = SystemClock.elapsedRealtime() + 15000;
+            handler.postDelayed(() -> monitorTick(mineApply), 1000);
+          }
+        }
+      });
+      return START_STICKY;
     }
     if (busy) {
       set("Проверка уже идёт. Для отмены нажмите «Отключить».");
@@ -358,6 +415,7 @@ public class Engine extends Service {
     src.open();
     UUID uuid =
         UUID.nameUUIDFromBytes(("evgenium-android-" + IDS[route]).getBytes(StandardCharsets.UTF_8));
+    final String appliedFingerprint;
     try {
       VpnProfile p = src.getVpnProfile(uuid.toString());
       boolean exists = p != null;
@@ -378,6 +436,18 @@ public class Engine extends Service {
       p.setIkeProposal("aes256gcm16-prfsha384-ecp384");
       p.setEspProposal("chacha20poly1305");
       p.setSplitTunneling(VpnProfile.SPLIT_TUNNELING_BLOCK_IPV6);
+      ExclusionPolicy.State exclusions = ExclusionPolicy.load(this);
+      List<String> lanSubnets = NetworkAccess.localSubnets(this, operationNetwork);
+      p.setExcludedSubnets(exclusions.effectiveExcludedSubnets(lanSubnets));
+      SortedSet<String> excludedApps = exclusions.effectiveExcludedApps(getPackageName());
+      if (excludedApps.isEmpty()) {
+        p.setSelectedAppsHandling(VpnProfile.SelectedAppsHandling.SELECTED_APPS_DISABLE);
+        p.setSelectedApps((String) null);
+      } else {
+        p.setSelectedAppsHandling(VpnProfile.SelectedAppsHandling.SELECTED_APPS_EXCLUDE);
+        p.setSelectedApps(excludedApps);
+      }
+      appliedFingerprint = exclusions.fingerprint();
       p.setDnsServers("1.1.1.1 9.9.9.9");
       if (exists)
         src.updateVpnProfile(p);
@@ -394,6 +464,7 @@ public class Engine extends Service {
     if (!connectionGuard.run(mine, () -> {
       if (cancel || instance != this) return;
       current = IDS[route];
+      appliedExclusions = appliedFingerprint;
       getSharedPreferences("evgenium", 0).edit().putString("route", current).apply();
       set("Подключаю: " + LABELS[route]);
       startService(new Intent(this, CharonVpnService.class)
