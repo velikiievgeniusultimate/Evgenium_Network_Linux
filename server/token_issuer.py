@@ -379,9 +379,19 @@ class Handler(socketserver.StreamRequestHandler):
                 raise ValueError('request_size')
             body=json.loads(raw)
             if getattr(getattr(self, 'server', None), 'wireguard_only', False):
-                if not isinstance(body, dict) or body.get('operation') != 'wireguard-enroll':
+                if isinstance(body, dict) and body.get('operation') == 'port-authorize':
+                    device = body.get('device')
+                    if not isinstance(device, str) or not re.fullmatch('[a-f0-9]{32}', device):
+                        raise PermissionError('invalid_device')
+                    identity, account = authenticate(accounts(), body.get('token'))
+                    record = account.get('devices', {}).get(device)
+                    if (record is None and device not in account.get('device_names', {})) or (record or {}).get('disabled'):
+                        raise PermissionError('invalid_device')
+                    result = {'ok': True, 'account': identity}
+                elif not isinstance(body, dict) or body.get('operation') != 'wireguard-enroll':
                     raise PermissionError('operation_not_allowed')
-                result = {'ok': True, 'profile': enroll_wireguard(body)}
+                else:
+                    result = {'ok': True, 'profile': enroll_wireguard(body)}
             elif isinstance(body,dict) and body.get('operation') in ('admin-delete-account', 'admin-revoke-device'):
                 uid=struct.unpack('3i',self.connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
                 if uid!=0:raise PermissionError('root_required')

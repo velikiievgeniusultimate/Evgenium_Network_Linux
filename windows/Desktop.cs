@@ -37,6 +37,9 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
  private bool editingName,showBaseValue;
  private TextBox tokenInput,nameInput,exceptionInput;
  private TextBlock statusText,deviceName,tokenHint,connectionTitle,resultText,reportStatus;
+ public readonly EvgeniumPort PublicPort=new EvgeniumPort();
+ private TextBox portAddress;
+ private Button openPort,closePort,copyPort;
  private ProgressBar reportBar;
  private readonly DispatcherTimer reportTimer=new DispatcherTimer();
  private readonly System.Diagnostics.Stopwatch reportClock=new System.Diagnostics.Stopwatch();
@@ -60,7 +63,7 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   Find<TextBlock>("versionLabel").Text="Windows "+Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
   Find<Button>("closeWindow").Click+=(s,e)=>Close();Find<Button>("minimizeWindow").Click+=(s,e)=>WindowState=WindowState.Minimized;
   startup.Checked+=(s,e)=>OptionChanged();startup.Unchecked+=(s,e)=>OptionChanged();
-  string[] labels={"VPN","Приложения","Сайты и IP","Порты","DNS"},badges={"VPN","APP","NET","PRT","DNS"};
+  string[] labels={"VPN","Приложения","Сайты и IP","Порты","DNS","Открыть порт"},badges={"VPN","APP","NET","PRT","DNS","WAN"};
   for(int i=0;i<labels.Length;i++){
    int index=i;var row=new Grid();row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(28)});row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
    var badge=new Border{Background=BrushOf("#302330"),CornerRadius=new CornerRadius(3),Height=28,Child=new TextBlock{Text=badges[i],FontSize=10,FontWeight=FontWeights.Bold,HorizontalAlignment=HorizontalAlignment.Center}};row.Children.Add(badge);
@@ -69,7 +72,7 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   }
   var menu=new Forms.ContextMenuStrip();menu.Items.Add("Открыть Evgenium",null,(s,e)=>OpenMain());menu.Items.Add("Подключить / отключить",null,(s,e)=>Send("toggle",null));menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add("Закрыть приложение",null,(s,e)=>ExitApplication());
   using(var stream=Resource("Evgenium.ico"))tray.Icon=new System.Drawing.Icon(stream);tray.Text="Evgenium Network";tray.ContextMenuStrip=menu;tray.Visible=true;tray.DoubleClick+=(s,e)=>OpenMain();
-  Closing+=(s,e)=>{if(!AllowExit){e.Cancel=true;Hide();}};Closed+=(s,e)=>{IsDisposed=true;tray.Dispose();};
+  Closing+=(s,e)=>{if(!AllowExit){e.Cancel=true;Hide();}};Closed+=(s,e)=>{IsDisposed=true;PublicPort.Dispose();tray.Dispose();};
   SourceInitialized+=(s,e)=>InitializeChrome();Navigate(0);
  }
  private static Stream Resource(string name){return Assembly.GetExecutingAssembly().GetManifestResourceStream("Evgenium."+name);}
@@ -90,9 +93,9 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   try{
    cards.Children.Clear();deviceCard=null;statusText=null;connectionTitle=null;tokenInput=null;nameInput=null;tokenHint=null;tokenSave=null;deviceSave=null;route=null;toggle=null;resultText=null;exceptions=null;baseRules=null;blueStacksRussia=null;russiaStatus=null;
    for(int i=0;i<navButtons.Count;i++){bool selected=i==page;navButtons[i].Background=selected?BrushOf("#3a202d"):Brushes.Transparent;((Border)navButtons[i].Tag).Background=selected?Accent:BrushOf("#302330");}
-   pageTitle.Text=new[]{"Ваш VPN","Исключения приложений","Сайты и IP","Исключения портов","DNS"}[page];breadcrumb.Text="EVGENIUM  /  "+new[]{"ПОДКЛЮЧЕНИЕ","ПРИЛОЖЕНИЯ","САЙТЫ И IP","ПОРТЫ","DNS"}[page];
+   pageTitle.Text=new[]{"Ваш VPN","Исключения приложений","Сайты и IP","Исключения портов","DNS","Открыть порт"}[page];breadcrumb.Text="EVGENIUM  /  "+new[]{"ПОДКЛЮЧЕНИЕ","ПРИЛОЖЕНИЯ","САЙТЫ И IP","ПОРТЫ","DNS","ВХОДЯЩИЕ ПОДКЛЮЧЕНИЯ"}[page];
    statusText=Text("",13);statusText.Foreground=Muted;Card("").Children.Add(statusText);
-   if(page==0)BuildVpn();else BuildExceptions();ApplySnapshot();Find<ScrollViewer>("pageScroll").ScrollToTop();
+   if(page==0)BuildVpn();else if(page==5)BuildPublicPort();else BuildExceptions();ApplySnapshot();Find<ScrollViewer>("pageScroll").ScrollToTop();
   }finally{Refreshing=previous;}
   if(Operation!=null)Send("refresh",null);
  }
@@ -113,6 +116,22 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   PaintReportProgress();
   Card("").Children.Add(Actions(Button("Проверить обновления",()=>Send("update",null),false)));
   resultText=Text("",13);resultText.Foreground=Muted;Card("Результат").Children.Add(resultText);
+ }
+ private void BuildPublicPort(){
+  var box=Card("Публичный адрес HSVDS");
+  box.Children.Add(Text("Запустите игру или сервер на ПК. Любой, кому известен публичный адрес, сможет подключиться к выбранному порту, пока приложение работает.",13));
+  var port=Input("Локальный порт");port.MaxLength=5;
+  var protocols=new ComboBox();foreach(var label in new[]{"TCP + UDP","TCP","UDP"})protocols.Items.Add(label);protocols.SelectedIndex=0;
+  box.Children.Add(Pair(port,protocols));
+  openPort=Button("Открыть",()=>{
+   int number;if(!Int32.TryParse(port.Text,out number)||number<1||number>65535){SetError("Введите локальный порт от 1 до 65535.");return;}
+   Send("public-open",new{port=number,protocol=new[]{"both","tcp","udp"}[protocols.SelectedIndex]});
+  },true);
+  closePort=Button("Закрыть порт",()=>Send("public-close",null),false);
+  box.Children.Add(Actions(openPort,closePort));
+  portAddress=Input("Адрес для подключения");portAddress.IsReadOnly=true;
+  copyPort=Button("Скопировать",()=>{try{Clipboard.SetText(portAddress.Text);}catch(System.Runtime.InteropServices.ExternalException){SetError("Буфер обмена занят. Выделите адрес и нажмите Ctrl+C.");}},false);
+  box.Children.Add(Pair(portAddress,copyPort));
  }
  private void BuildExceptions(){
   if(page==1){
@@ -165,6 +184,11 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   startup.IsChecked=BoolOf(options,"startup");sideStatus.Text=connected?"● Подключено":active?"◌ Подключение":"○ Отключено";sideStatus.Foreground=connected?BrushOf("#a6d8c2"):Muted;
   if(statusText!=null&&!Busy){statusText.Text=lastError!=""?lastError:TextOf(engine,"message","VPN отключён.");statusText.Foreground=lastError!=""?BrushOf("#ffad9e"):Muted;}
   if(blueStacksRussia!=null){blueStacksRussia.IsChecked=BoolOf(policy,"bluestacks_russia");bool enabled=blueStacksRussia.IsChecked==true;russiaStatus.Text=!enabled?"Выключено. BlueStacks использует обычный маршрут VPN.":!active?"Включите VPN, чтобы использовать российский выход.":TextOf(engine,"russia_message","Проверяю российский выход…");russiaStatus.Foreground=enabled&&TextOf(engine,"russia_state")=="unavailable"?BrushOf("#ffad9e"):Muted;}
+  if(page==5){
+   string address=PublicPort.Address;
+   portAddress.Text=address;openPort.IsEnabled=address=="" && BoolOf(snapshot,"has_token");closePort.IsEnabled=copyPort.IsEnabled=address!="";
+   if(!BoolOf(snapshot,"has_token"))statusText.Text="Сначала подтвердите токен во вкладке VPN.";
+  }
   if(page!=0||connectionTitle==null)return;
   connectionTitle.Text=connected?"Подключено через Эстонию":active?"Подключение и восстановление…":"VPN отключён";connectionTitle.Foreground=connected?BrushOf("#a6d8c2"):Main;toggle.Content=active||BoolOf(engine,"protected")?"Отключить":"Подключить";
   bool saved=BoolOf(snapshot,"has_token");ShowElement((UIElement)VisualTreeHelper.GetParent(deviceCard),saved);deviceName.Text=TextOf(snapshot,"device_name","Имя появится после ввода токена");ShowElement(deviceName,!editingName);ShowElement(nameInput,editingName);deviceSave.Content=editingName?"Сохранить":"Изменить имя";

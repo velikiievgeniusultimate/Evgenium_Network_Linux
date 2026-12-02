@@ -6,6 +6,8 @@ import http.server
 import json
 import os
 import pathlib
+import re
+import select
 import secrets
 import shutil
 import subprocess
@@ -67,6 +69,51 @@ def encode_ui_payload(payload: dict) -> str:
     return base64.b64encode(quoted.encode("ascii")).decode("ascii")
 
 
+class PublicPort:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.process = None
+        self.address = ""
+
+    def status(self):
+        with self.lock:
+            if self.process and self.process.poll() is not None:
+                self._close()
+            return self.address
+
+    def _close(self):
+        if self.process:
+            self.process.stdin.close()
+            self.process.wait(timeout=5)
+            self.process.stdout.close()
+            self.process.stderr.close()
+            self.process = None
+        self.address = ""
+
+    def close(self):
+        with self.lock:
+            self._close()
+
+    def open(self, port, protocol):
+        if type(port) is not int or not 1 <= port <= 65535 or protocol not in ("tcp","udp","both"):
+            raise ValueError("Введите локальный порт от 1 до 65535.")
+        with self.lock:
+            self._close()
+            child = subprocess.Popen(
+                ["/usr/bin/sudo","-n","/usr/local/sbin/vpnctl","internal-public-port",str(port),protocol],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.process = child
+            try:
+                readable, _, _ = select.select([child.stdout], [], [], 25)
+                address = child.stdout.readline().strip() if readable else ""
+                if not re.fullmatch(r"195\.209\.211\.163:32[01][0-9]{2}", address):
+                    raise RuntimeError("HSVDS не открыл порт. Проверьте токен и связь с сервером.")
+                self.address = address
+            except BaseException:
+                self._close()
+                raise
+
+
 class ApiServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
@@ -74,6 +121,7 @@ class ApiServer(http.server.ThreadingHTTPServer):
     def __init__(self, address, handler, token: str):
         super().__init__(address, handler)
         self.token = token
+        self.public_port = PublicPort()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -143,7 +191,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         try:
             if self.path == "/api/state":
-                self._json({"ok": True, "state": run_vpn_json(["ui", "state"])})
+                state = run_vpn_json(["ui", "state"])
+                state["public_port"] = self.server.public_port.status()
+                self._json({"ok": True, "state": state})
                 return
             if self.path == "/api/running":
                 self._json({"ok": True, "running": run_vpn_json(["ui", "running"])})
@@ -161,6 +211,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             payload = self._read_json()
             if self.path == "/api/action":
+                action = payload.get("action")
+                if action in ("public-open","public-close"):
+                    if action == "public-open":
+                        self.server.public_port.open(payload.get("port"),payload.get("protocol"))
+                    else:
+                        self.server.public_port.close()
+                    self._json({"ok": True, "output": self.server.public_port.status()})
+                    return
+                if action == "token-save":
+                    self.server.public_port.close()
                 token = encode_ui_payload(payload)
                 output = run_vpn(["ui", "action", "-"], secret_input=token)
                 reply = {"ok": True, "output": output}
@@ -231,6 +291,7 @@ def run_gui() -> int:
         )
         return int(cp.returncode)
     finally:
+        server.public_port.close()
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)

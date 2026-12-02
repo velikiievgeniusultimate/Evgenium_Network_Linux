@@ -24,7 +24,9 @@ function Show-Gui([switch]$WidgetOnly) {
             switch ($action) {
                 'toggle' {if ((Tunnel-Running) -or (Read-EngineStatus).protected) {$null=Disconnect-Vpn}else{$null=Connect-Vpn}}
                 'repair' {$null=Connect-Vpn -Repair}
-                'token-save' {Set-Token $request.token ''; $window.SavedToken()}
+                'public-open' {$state=Read-State;if(!$state.token){throw 'Сначала подтвердите токен во вкладке VPN.'};$window.PublicPort.Open((Unseal $state.token),$state.device,$request.port,$request.protocol)}
+                'public-close' {$window.PublicPort.Dispose()}
+                'token-save' {$window.PublicPort.Dispose();Set-Token $request.token ''; $window.SavedToken()}
                 'rename' {Rename-Device $request.name; $window.SavedName()}
                 {$_ -in @('add','remove','base','route','bluestacks-russia')} {Change-Policy $action $request}
                 'option' {Set-Option $request.name ([bool]$request.value)}
@@ -89,7 +91,7 @@ function Test-Desktop {
         $out=if($env:RUNNER_TEMP){Join-Path $env:RUNNER_TEMP 'evgenium-windows'}else{$env:TEMP}
         foreach($size in @(@(860,580),@(1040,740),@(1500,900),@(920,660))) {
             $window.Width=$size[0];$window.Height=$size[1]
-            foreach($page in 0..4){$window.Navigate($page);$window.ValidateLayout(1);$window.SavePreview((Join-Path $out ('ui-'+$size[0]+'-page-'+$page+'.png')))}
+            foreach($page in 0..5){$window.Navigate($page);$window.ValidateLayout(1);$window.SavePreview((Join-Path $out ('ui-'+$size[0]+'-page-'+$page+'.png')))}
         }
         # Repeated grow/shrink catches stale pixels and invalid layout on the next frame.
         foreach($i in 1..30){$window.Width=860+($i%7)*80;$window.Height=580+($i%5)*50;[EvgeniumDesktop]::PumpEvents();$window.ValidateLayout(1)}

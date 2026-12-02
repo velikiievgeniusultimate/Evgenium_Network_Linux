@@ -1,0 +1,22 @@
+[Unit]
+Description=Evgenium public port relay
+After=network-online.target evgenium-wireguard-issuer.service nftables.service
+Wants=evgenium-wireguard-issuer.service
+[Service]
+DynamicUser=yes
+SupplementaryGroups=evg-portal
+WorkingDirectory=/opt/evgenium-public-ports
+ExecStart=/usr/bin/python3 -B /opt/evgenium-public-ports/relay.py
+ExecStartPost=+/usr/bin/python3 /opt/evgenium-public-ports/firewall.py add
+ExecStopPost=+/usr/bin/python3 /opt/evgenium-public-ports/firewall.py remove
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+MemoryMax=512M
+LimitNOFILE=8192
+Restart=on-failure
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
