@@ -55,7 +55,7 @@ C.ApplicationWindow {
     readonly property bool tokenLocked: tokenSaved && !tokenEditing
     readonly property var tunnel: root.state.tunnel || ({})
     readonly property var policy: root.state.policy || ({})
-    readonly property string category: ["", "applications", "networks", "ports", "dns", ""][pageIndex]
+    readonly property string category: ["", "applications", "networks", "ports", "dns", "", ""][pageIndex]
     property bool showBase: false
 
     readonly property var args: Qt.application.arguments
@@ -133,7 +133,8 @@ C.ApplicationWindow {
     }
 
     function action(payload, onSuccess) {
-        if (busy || (Boolean(state.connecting) && payload.action !== "disconnect"))
+        const portAction = payload.action === "public-open" || payload.action === "public-close"
+        if (busy || (Boolean(state.connecting) && payload.action !== "disconnect" && !portAction))
             return
         busy = true
         api("POST", "/api/action", payload, function(_reply) {
@@ -476,6 +477,7 @@ ctx.restore()
                 NavButton { label: "Порты"; shortLabel: "PRT"; index: 3 }
                 NavButton { label: "DNS"; shortLabel: "DNS"; index: 4 }
                 NavButton { label: "Waydroid"; shortLabel: "WAY"; index: 5 }
+                NavButton { label: "Открыть порт"; shortLabel: "WAN"; index: 6 }
                 Item { Layout.fillHeight: true }
                 C.Label { text: root.state.active ? "● Подключено" : (root.state.guard ? "● Защита включена" : "○ Отключено"); color: root.state.active ? "#a6d8c2" : "#baa8af" }
                 C.Label { text: "Версия " + (root.state.manager_version || "…"); color: "#ad929e"; font.pixelSize: 12 }
@@ -486,8 +488,8 @@ ctx.restore()
             Layout.fillHeight: true
             Layout.margins: 28
             spacing: 16
-            C.Label { text: "EVGENIUM  /  " + (root.pageIndex === 0 ? "ПОДКЛЮЧЕНИЕ" : "ИСКЛЮЧЕНИЯ"); color: root.accent; font.pixelSize: 10; font.letterSpacing: 1.4 }
-            C.Label { text: ["Ваш VPN", "Исключения приложений", "Сайты и IP", "Исключения портов", "DNS", "Waydroid"][root.pageIndex]; color: root.textMain; font.pixelSize: 27; font.bold: true }
+            C.Label { text: "EVGENIUM  /  " + (root.pageIndex === 0 ? "ПОДКЛЮЧЕНИЕ" : root.pageIndex === 6 ? "ВХОДЯЩИЕ ПОДКЛЮЧЕНИЯ" : "ИСКЛЮЧЕНИЯ"); color: root.accent; font.pixelSize: 10; font.letterSpacing: 1.4 }
+            C.Label { text: ["Ваш VPN", "Исключения приложений", "Сайты и IP", "Исключения портов", "DNS", "Waydroid", "Открыть порт"][root.pageIndex]; color: root.textMain; font.pixelSize: 27; font.bold: true }
             C.Label {
                 Layout.fillWidth: true
                 visible: Boolean(root.errorText || root.pollErrorText)
@@ -692,6 +694,23 @@ ctx.restore()
                                     FlatButton { label: modelData.excluded ? "Добавлено" : "В обход"; enabledButton: !root.busy && !modelData.excluded; onClicked: root.action({action: "add", category: "applications", value: String(modelData.exe || modelData.name || "")}) }
                                 }
                             }
+                        }
+                    }
+                    ColumnLayout {
+                        visible: root.pageIndex === 6
+                        Layout.fillWidth: true
+                        spacing: 12
+                        C.Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: root.textMuted; text: root.tokenSaved ? "Запустите игру или сервер на ПК. Любой, кому известен публичный адрес, сможет подключиться к выбранному порту, пока приложение открыто." : "Сначала подтвердите токен во вкладке VPN." }
+                        RowLayout {
+                            C.TextField { id: publicLocal; placeholderText: "Локальный порт"; maximumLength: 5; validator: IntValidator { bottom: 1; top: 65535 } enabled: !root.state.public_port }
+                            C.ComboBox { id: publicProto; model: ["TCP + UDP", "TCP", "UDP"]; enabled: !root.state.public_port }
+                            FlatButton { label: "Открыть"; primary: true; enabledButton: !root.busy && root.tokenSaved && publicLocal.acceptableInput && !root.state.public_port; onClicked: root.action({action:"public-open", port:Number(publicLocal.text), protocol:["both","tcp","udp"][publicProto.currentIndex]}) }
+                        }
+                        RowLayout {
+                            visible: !!root.state.public_port
+                            C.TextField { id: publicAddress; readOnly: true; selectByMouse: true; text: root.state.public_port || "" }
+                            FlatButton { label: "Скопировать"; onClicked: { publicAddress.selectAll(); publicAddress.copy() } }
+                            FlatButton { label: "Закрыть порт"; enabledButton: !root.busy; onClicked: root.action({action:"public-close"}) }
                         }
                     }
                     ColumnLayout {
