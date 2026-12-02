@@ -3,7 +3,7 @@
   "channel": "testing",
   "version": "0.6.5",
   "url": "https://raw.githubusercontent.com/velikiievgeniusultimate/Evgenium_Network_Linux/main/dist/vpn-manager-0.6.5.tar.gz",
-  "sha256": "5217bab45bab7314e2bf27f4b5601b75255ceaaa6437e3310933f687a63264c3",
+  "sha256": "536398e4c6c8e5d348b080e87fb9b3eb515a6f4c73b33951fd6cff66113cf992",
   "min_updater_version": "0.2.0",
   "xray_version": "26.7.28"
 }

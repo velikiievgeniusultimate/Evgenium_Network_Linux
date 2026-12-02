@@ -133,7 +133,8 @@ C.ApplicationWindow {
     }
 
     function action(payload, onSuccess) {
-        if (busy || (Boolean(state.connecting) && payload.action !== "disconnect"))
+        const portAction = payload.action === "public-open" || payload.action === "public-close"
+        if (busy || (Boolean(state.connecting) && payload.action !== "disconnect" && !portAction))
             return
         busy = true
         api("POST", "/api/action", payload, function(_reply) {
