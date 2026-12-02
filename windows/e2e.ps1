@@ -74,7 +74,20 @@ try{
    $stream=$peer.GetStream();$stream.ReadTimeout=5000
    foreach($byte in $probe){if($stream.ReadByte() -ne $byte){throw 'Public port data mismatch'}}
   }finally{$peer.Dispose()}
-  Note 'Public HSVDS port: external TCP payload reached a Windows loopback listener PASS.'
+  $localUdp=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,$localPort.LocalEndpoint.Port))
+  $guestUdp=[Net.Sockets.UdpClient]::new()
+  try {
+   $guestUdp.Connect($public[0],[int]$public[1])
+   $null=$guestUdp.Send($probe,$probe.Length)
+   $delivery=$localUdp.ReceiveAsync()
+   if(!$delivery.Wait(12000)){throw 'Public UDP packet failed to reach Windows listener'}
+   $packet=$delivery.Result
+   if([Convert]::ToBase64String($packet.Buffer) -ne [Convert]::ToBase64String($probe)){throw 'Public UDP data mismatch'}
+   $null=$localUdp.Send($packet.Buffer,$packet.Buffer.Length,$packet.RemoteEndPoint)
+   $reply=$guestUdp.ReceiveAsync()
+   if(!$reply.Wait(8000) -or [Convert]::ToBase64String($reply.Result.Buffer) -ne [Convert]::ToBase64String($probe)){throw 'Public UDP reply mismatch'}
+  }finally{$guestUdp.Dispose();$localUdp.Dispose()}
+  Note 'Public HSVDS port: external TCP and bidirectional UDP payloads reached Windows loopback PASS.'
  }finally{$external.Dispose();$share.Dispose();$localPort.Stop()}
  Remove-Item Env:EVG_WINDOWS_E2E_TOKEN
  # This SYSTEM task survives the runner losing its control channel.

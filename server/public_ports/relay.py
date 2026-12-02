@@ -1,7 +1,5 @@
 """TLS terminates at the HSVDS front. Each authenticated control owns its listeners."""
 import asyncio
-import contextlib
-import json
 import re
 import secrets
 import time
@@ -30,8 +28,15 @@ class Lease(asyncio.DatagramProtocol):
 
     def track(self, coro):
         task = asyncio.create_task(coro)
+        self.server.active_peers += 1
         self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+        def finished(peer):
+            self.tasks.discard(peer)
+            self.server.active_peers -= 1
+        task.add_done_callback(finished)
+
+    def full(self):
+        return self.closed or len(self.tasks) >= 48 or self.server.active_peers >= 128
 
     async def rendezvous(self, protocol):
         ticket = secrets.token_urlsafe(32)
@@ -40,11 +45,15 @@ class Lease(asyncio.DatagramProtocol):
         try:
             await message(self.control, dict(join=ticket, protocol=protocol))
             return await asyncio.wait_for(ready, 10)
+        except BaseException:
+            if ready.done() and not ready.cancelled():
+                ready.result()[1].close()
+            raise
         finally:
             self.server.pending.pop(ticket, None)
 
     def accept(self, reader, writer):
-        if self.closed or len(self.tasks) >= 48:
+        if self.full():
             writer.close()
             return
 
@@ -64,9 +73,9 @@ class Lease(asyncio.DatagramProtocol):
             return
         queue = self.queues.get(addr)
         if queue is None:
-            if len(self.tasks) >= 48:
+            if self.full():
                 return
-            queue = self.queues[addr] = asyncio.Queue(12)
+            queue = self.queues[addr] = asyncio.Queue(4)
             self.track(self.udp_peer(addr, queue))
         if not queue.full():
             queue.put_nowait(data)
@@ -117,6 +126,7 @@ class Relay:
         self.ports = set()
         self.pending = {}
         self.authenticating = 0
+        self.active_peers = 0
 
     async def handle(self, reader, writer):
         handed_off = False
