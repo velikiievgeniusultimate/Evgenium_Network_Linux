@@ -1,11 +1,11 @@
 {
   "schema": 2,
-  "version": "0.2.7",
-  "installer_url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/windows-v0.2.7/Evgenium-Windows-0.2.7-x64-Setup.exe",
-  "installer_sha256": "659649cd747499f4951df363b8892c0ca36dcc311353e353cad9b97c7be0b223",
-  "installer_size": 24391643,
-  "release_url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/windows-v0.2.7",
-  "source_commit": "a7912a19a439bcc557c7da45a12de7ef7c959fd8",
+  "version": "0.2.8",
+  "installer_url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/windows-v0.2.8/Evgenium-Windows-0.2.8-x64-Setup.exe",
+  "installer_sha256": "ad1c423ac15e361a92d0b829ba54c82dfcf8ba6814c7fe7fd5383c6a0c50e1c7",
+  "installer_size": 24459114,
+  "release_url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/windows-v0.2.8",
+  "source_commit": "7c3b00c03ce12fadead9371a8f08c0442a344d54",
   "architecture": "x64",
   "minimum_windows": "Windows 10 1809 or Windows 11 x64; administrator account with UAC"
 }
