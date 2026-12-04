@@ -84,11 +84,11 @@ function Send-Report($Report) {
     $state=Read-State
     if (!$state.token -or !$state.private_key) {throw 'Для отправки отчёта подтвердите токен клиента.'}
     $session=New-Object Microsoft.PowerShell.Commands.WebRequestSession
-    $csrf=Invoke-RestMethod -UseBasicParsing -Uri ($script:Api+'/api/session') -WebSession $session -TimeoutSec 15
+    $csrf=Get-EvgSessionCsrf $session
     $key=Invoke-Engine 'pubkey' (Unseal $state.private_key)
     $body=@{token=(Unseal $state.token);device=$state.device;public_key=$key;report=$Report} | ConvertTo-Json -Depth 15 -Compress
     try {
-        $reply=Invoke-RestMethod -UseBasicParsing -Method Post -Uri ($script:Api+'/api/report') -WebSession $session -Headers @{'X-CSRF-Token'=$csrf.csrf} -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
+        $reply=Invoke-RestMethod -UseBasicParsing -Method Post -Uri ($script:Api+'/api/report') -WebSession $session -Headers @{'X-CSRF-Token'=$csrf} -MaximumRedirection 0 -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
         if (!$reply.ok -or $reply.report_id -cne $Report.report_id) {throw 'Сервер не подтвердил сохранение отчёта.'}
         return $Report.report_id
     } finally {$body=$null}
@@ -97,13 +97,13 @@ function Send-Report($Report) {
 function Invoke-DesktopReport($Window) {
     $report=Create-Report -Full -Window $Window
     $total=@(Get-EvgSupportPlan).Count+4
-    Set-EvgAnalysisStep $Window 'Отправка отчёта разработчику' $total $total 45
+    Set-EvgAnalysisStep $Window 'Отправка отчёта разработчику' $total $total 55
     try {
         $app=Join-Path $ExecutableDirectory 'Evgenium.exe'
-        $sent=[EvgeniumProcess]::Run($app,('--command support-send --result-id '+$report.report_id),'',46000,[Action]{[EvgeniumDesktop]::PumpEvents()})
+        $sent=[EvgeniumProcess]::Run($app,('--command support-send --result-id '+$report.report_id),'',55000,[Action]{[EvgeniumDesktop]::PumpEvents()})
         if($sent.ExitCode -ne 0 -or $sent.Output -cne $report.report_id){throw 'Сервер не подтвердил получение.'}
     } catch {
-        $Window.LastReport='Отчёт сохранён на устройстве. Сервер не подтвердил отправку.'
+        $Window.LastReport='Сервер не подтвердил отправку. Файл отчёта: '+(Join-Path $script:Data ('report-'+$report.report_id+'.json'))
         throw $Window.LastReport
     }
     $Window.LastReport='Отчёт отправлен: '+$report.report_id

@@ -23,7 +23,7 @@ function Show-Gui([switch]$WidgetOnly) {
         try {
             switch ($action) {
                 'toggle' {if ((Tunnel-Running) -or (Read-EngineStatus).protected) {$null=Disconnect-Vpn}else{$null=Connect-Vpn}}
-                'repair' {$null=Connect-Vpn -Repair}
+                'repair' {$window.LastRecovery=[string](Connect-Vpn -Repair)}
                 'public-open' {$state=Read-State;if(!$state.token){throw 'Сначала подтвердите токен во вкладке VPN.'};$window.PublicPort.Open((Unseal $state.token),$state.device,$request.port,$request.protocol)}
                 'public-close' {$window.PublicPort.Dispose()}
                 'token-save' {$window.PublicPort.Dispose();Set-Token $request.token ''; $window.SavedToken()}

@@ -6,7 +6,7 @@
         'gui' { Show-Gui }
         'widget' { Show-Gui -WidgetOnly }
         'on' { Connect-Vpn }
-        'repair' { Connect-Vpn -Repair }
+        'repair' { $script:OperationMessage=Connect-Vpn -Repair; $script:OperationMessage }
         'off' { Disconnect-Vpn }
         'apply-policy' { if (Invoke-Elevated 'apply-policy') {return}; if (Tunnel-Running) {Write-EngineConfig; $null=Invoke-Engine 'reload'} }
         'uninstall' { Uninstall-App }
@@ -36,7 +36,7 @@ if ($ResultId -match '^[a-f0-9]{32}$' -and $ExpectedSid -eq $script:Sid) {
     try {
         Protect-Directory $script:Data
         $path=Join-Path $script:Data ('operation-'+$ResultId+'.json'); Assert-NoReparse $path
-        $message=if ($global:EvgeniumExitCode) {$failure} else {''}
+        $message=if ($global:EvgeniumExitCode) {$failure} else {$script:OperationMessage}
         [IO.File]::WriteAllText($path,(@{ok=($global:EvgeniumExitCode -eq 0);message=$message} | ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
     } catch { $global:EvgeniumExitCode=1 }
 }

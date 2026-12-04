@@ -341,7 +341,7 @@ func coreConfig(c Config, selected string, probeOnly bool) (map[string]any, erro
 		rules = append(rules, obj{"type": "field", "network": "udp", "port": "5353,5355,1900", "ip": []string{"224.0.0.0/4", "255.255.255.255/32"}, "outboundTag": "direct"})
 	}
 	rules = append(rules, obj{"type": "field", "inboundTag": []string{"tun"}, "outboundTag": selected})
-	return obj{"log": obj{"loglevel": "warning", "access": "none"}, "inbounds": inbounds, "outbounds": outbounds, "dns": obj{"servers": []string{"1.1.1.1", "9.9.9.9"}, "queryStrategy": "UseIPv4", "tag": "dns-engine"}, "routing": obj{"domainStrategy": "AsIs", "rules": rules}}, nil
+	return obj{"log": obj{"loglevel": "warning", "access": "none"}, "inbounds": inbounds, "outbounds": outbounds, "dns": obj{"servers": []string{"1.1.1.1", "tcp://9.9.9.9", "https://1.1.1.1/dns-query"}, "queryStrategy": "UseIPv4", "tag": "dns-engine"}, "routing": obj{"domainStrategy": "AsIs", "rules": rules}}, nil
 }
 func marshalCore(c Config, route string, probe bool) ([]byte, error) {
 	v, e := coreConfig(c, route, probe)

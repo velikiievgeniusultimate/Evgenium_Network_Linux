@@ -22,7 +22,7 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
  public bool Busy, TokenEditing, Refreshing, AllowExit;
  public bool IsDisposed {get;private set;}
  public bool Visible {get{return IsVisible;}}
- public string LastReport="";
+ public string LastReport="", LastRecovery="";
  private string lastError="",category="";
  private readonly JavaScriptSerializer json=new JavaScriptSerializer();
  private readonly Border visual;
@@ -104,7 +104,7 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   var nameField=new Grid();nameField.Children.Add(deviceName);nameField.Children.Add(nameInput);deviceSave=Button(editingName?"Сохранить":"Изменить имя",()=>{if(editingName)Send("rename",new{name=nameInput.Text});else{editingName=true;nameInput.Text=deviceName.Text;ApplySnapshot();nameInput.Focus();}},false);deviceCard.Children.Add(Pair(nameField,deviceSave));
   var connect=Card("");connectionTitle=Text("VPN отключён",22);connectionTitle.FontWeight=FontWeights.SemiBold;connect.Children.Add(connectionTitle);var path=Text("Компьютер → HSVDS → Эстония",13);path.Foreground=Muted;path.Margin=new Thickness(0,10,0,20);connect.Children.Add(path);
   toggle=Button("Подключить",()=>Send("toggle",null),true);toggle.MinWidth=160;connect.Children.Add(Actions(toggle,Button("Восстановить",()=>Send("repair",null),false)));
-  var help=Text("Весь трафик идёт через VPN, кроме включённых исключений. При обрыве защищённые подключения блокируются.",13);help.Foreground=Muted;help.Margin=new Thickness(0,10,0,0);connect.Children.Add(help);
+  var help=Text("Весь трафик идёт через VPN, кроме включённых исключений. При обрыве защищённые подключения блокируются. «Восстановить» проверяет DNS и доступ из Windows и может выключить неработающий локальный прокси.",13);help.Foreground=Muted;help.Margin=new Thickness(0,10,0,0);connect.Children.Add(help);
   var token=Card("Токен клиента");tokenInput=Input("Токен клиента");tokenInput.MaxLength=48;tokenHint=Text("Токен сохранён на этом устройстве",13);tokenHint.Foreground=Muted;
   var tokenField=new Grid();tokenField.Children.Add(tokenInput);tokenField.Children.Add(tokenHint);tokenSave=Button("Подтвердить",()=>{if(!TokenEditing&&BoolOf(snapshot,"has_token"))Send("token-edit",null);else Send("token-save",new{token=tokenInput.Text});},false);token.Children.Add(Pair(tokenField,tokenSave));
   var routes=Card("Маршрут");route=new ComboBox();Accessible(route,"Маршрут VPN");route.SelectionChanged+=(s,e)=>{if(!Refreshing&&route.SelectedItem is RouteItem)Send("route",new{value=((RouteItem)route.SelectedItem).ID});};routes.Children.Add(route);
@@ -198,7 +198,7 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
    string selected=TextOf(policy,"route","auto");string key=selected+json.Serialize(snapshot["routes"]);
    if((string)route.Tag!=key){route.Items.Clear();route.Items.Add(new RouteItem{ID="auto",Label="Автоматически · сохранённый порядок"});foreach(var v in AsArray(snapshot["routes"])){var r=Map(v);route.Items.Add(new RouteItem{ID=TextOf(r,"id"),Label=TextOf(r,"label")});}for(int i=0;i<route.Items.Count;i++)if(((RouteItem)route.Items[i]).ID==selected)route.SelectedIndex=i;route.Tag=key;}
   }
-  var lines=new List<string>();object ranking;if(engine.TryGetValue("ranking",out ranking))foreach(var v in AsArray(ranking)){var r=Map(v);lines.Add(TextOf(r,"label")+" · "+TextOf(r,"download_mbps","0")+" Мбит/с");}if(LastReport!="")lines.Add(LastReport);resultText.Text=lines.Count>0?String.Join("\n",lines.ToArray()):"После подключения здесь появятся результаты выбора маршрута.";
+  var lines=new List<string>();object ranking;if(engine.TryGetValue("ranking",out ranking))foreach(var v in AsArray(ranking)){var r=Map(v);lines.Add(TextOf(r,"label")+" · "+TextOf(r,"download_mbps","0")+" Мбит/с");}if(LastRecovery!="")lines.Insert(0,LastRecovery);if(LastReport!="")lines.Add(LastReport);resultText.Text=lines.Count>0?String.Join("\n",lines.ToArray()):"После подключения здесь появятся результаты выбора маршрута.";
  }
  public void SetTokenEditing(string token){TokenEditing=true;if(page!=0)Navigate(0);tokenInput.Text=token;ShowElement(tokenInput,true);ShowElement(tokenHint,false);tokenSave.Content="Подтвердить";tokenInput.Focus();}
  public void SavedToken(){TokenEditing=false;if(tokenInput!=null)tokenInput.Clear();}
