@@ -252,12 +252,30 @@ try{
   $button=Find-EvgControl $root 'supportReportButton'
   if(!$button){throw 'Diagnostic button missing from installed GUI'}
   $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  # WinForms MessageBox is a native top-level dialog, not a WPF button.
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class EvgConsentTest {
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+ [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr parent,int id);
+ [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,uint msg,IntPtr wp,IntPtr lp);
+ public static bool Confirm(int expected,string title){
+     IntPtr dialog=FindWindow("#32770",title);
+     uint pid;GetWindowThreadProcessId(dialog,out pid);
+     if(dialog==IntPtr.Zero || pid!=expected)return false;
+     IntPtr yes=GetDlgItem(dialog,6);
+     return yes!=IntPtr.Zero && PostMessage(yes,0xF5,IntPtr.Zero,IntPtr.Zero);
+ }
+}
+'@
+  $confirmed=$false
   for($i=0;$i -lt 40;$i++){
-   $yes=Find-EvgControl $root '6' # Win32 IDYES, independent of OS language
-   if($yes){break};Start-Sleep -Milliseconds 250
+   $confirmed=[EvgConsentTest]::Confirm($gui.Id,'Полный анализ для разработчика')
+   if($confirmed){break};Start-Sleep -Milliseconds 250
   }
-  if(!$yes){throw 'Diagnostic consent dialog missing'}
-  $yes.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  if(!$confirmed){throw 'Diagnostic consent dialog missing'}
   $timer=[Diagnostics.Stopwatch]::StartNew();$sawProgress=$false;$status=''
   do {
    Start-Sleep -Milliseconds 500
