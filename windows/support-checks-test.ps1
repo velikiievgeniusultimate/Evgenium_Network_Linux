@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([switch]$RequireWindows11)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'SupportChecks.ps1')
@@ -34,6 +34,13 @@ try{
     }
     $support=@{}
     foreach($task in @(Get-EvgSupportPlan)){$support[$task.id]=Invoke-EvgSupportCheck $task.id}
+    $discord=Get-EvgDiscordCheck
+    foreach($part in 'dns','api','cdn','gateway'){
+        if($discord[$part] -notin @('ok','unexpected','timeout','tls','http','unreachable')){throw "Missing Discord result: $part"}
+    }
+    if((Get-EvgDiscordStatus {throw [TimeoutException]::new()}) -ne 'timeout' -or
+       (Get-EvgDiscordStatus {return $false}) -ne 'unexpected'){throw 'Discord error classification failed'}
+    $support.discord=$discord
     $report=$support | ConvertTo-Json -Compress -Depth 6
     if($report -match '(?i)[a-z]:\\|\\\\|S-1-5-21|EVN1-'){throw 'Support output leaked a path or identifier'}
     Write-Output "PASS Windows build $($os.CurrentBuildNumber) $($os.InstallationType) x64=$([Environment]::Is64BitProcess)"

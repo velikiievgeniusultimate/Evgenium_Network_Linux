@@ -31,6 +31,11 @@ function Show-Gui([switch]$WidgetOnly) {
                 {$_ -in @('add','remove','base','route','bluestacks-russia')} {Change-Policy $action $request}
                 'option' {Set-Option $request.name ([bool]$request.value)}
                 'update' {$message=Update-App;if($global:EvgeniumInstallerStarted){$window.ExitApplication();return};[Windows.Forms.MessageBox]::Show(($message -join "`n"),'Evgenium')}
+                'zapret' {
+                    $window.FinishReportProgress('Ищу компоненты Flowseal на локальных дисках…')
+                    [EvgeniumDesktop]::PumpEvents()
+                    $window.FinishReportProgress((Invoke-ZapretCleanup))
+                }
                 'diagnostic' {
                     if(!(Read-State).token){throw 'Подтвердите токен перед отправкой отчёта.'}
                     $answer=[Windows.Forms.MessageBox]::Show('Проверю папки, права, ошибки Photoshop и Telegram, сеть и VPN. В локальных папках создам и удалю только небольшие тестовые файлы. В отчёт уйдут технические результаты и счётчики. Имена файлов, пути, содержимое, токен и ключи туда не попадут. Обычно это занимает несколько минут. Начать?','Полный анализ для разработчика',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Information)
@@ -41,7 +46,7 @@ function Show-Gui([switch]$WidgetOnly) {
             Snapshot-Desktop $window
             if($action -in @('add','remove','base')){$window.RefreshPolicy()}
         } catch {
-            if($action -eq 'diagnostic'){$window.FinishReportProgress($_.Exception.Message)}
+            if($action -in @('diagnostic','zapret')){$window.FinishReportProgress($_.Exception.Message)}
             $window.SetError($_.Exception.Message)
         }
         finally {if(!$window.IsDisposed){$window.SetBusy($false)}}

@@ -113,6 +113,7 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   reportButton.Name="supportReportButton";support.Children.Add(reportButton);
   reportStatus=Text("",13);reportStatus.Name="supportReportStatus";reportStatus.Margin=new Thickness(0,10,0,4);support.Children.Add(reportStatus);
   reportBar=new ProgressBar{Minimum=0,Maximum=100,Height=6,Foreground=Accent};Accessible(reportBar,"Ход полного анализа");support.Children.Add(reportBar);
+  support.Children.Add(Button("Поиск и устранение Zapret",()=>Send("zapret",null),false));
   PaintReportProgress();
   Card("").Children.Add(Actions(Button("Проверить обновления",()=>Send("update",null),false)));
   resultText=Text("",13);resultText.Foreground=Muted;Card("Результат").Children.Add(resultText);

@@ -38,6 +38,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 Source: "{#PackageDir}\port-runtime\*"; DestDir: "{app}\port-runtime"; Flags: ignoreversion recursesubdirs
 Source: "{#PackageDir}\public_port.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PackageDir}\zapret_cleanup.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PackageDir}\flowseal-catalog.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\Evgenium.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\Evgenium.exe.config"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\EvgeniumEngine.exe"; DestDir: "{app}"; Flags: ignoreversion

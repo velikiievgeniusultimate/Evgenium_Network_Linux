@@ -1,9 +1,9 @@
 name: Windows 11 support diagnostics
 on:
   push:
-    paths: ['windows/SupportChecks.ps1', 'windows/support-checks-test.ps1', '.github/workflows/windows-support11.yml']
+    paths: ['windows/SupportChecks.ps1', 'windows/support-checks-test.ps1', 'windows/*zapret*.py', 'windows/flowseal-catalog.json', '.github/workflows/windows-support11.yml']
   pull_request:
-    paths: ['windows/SupportChecks.ps1', 'windows/support-checks-test.ps1', '.github/workflows/windows-support11.yml']
+    paths: ['windows/SupportChecks.ps1', 'windows/support-checks-test.ps1', 'windows/*zapret*.py', 'windows/flowseal-catalog.json', '.github/workflows/windows-support11.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,3 +17,5 @@ jobs:
         shell: powershell
         run: |
           & .\windows\support-checks-test.ps1 -RequireWindows11
+          python .\windows\test_zapret_cleanup.py
+          if ($LASTEXITCODE) {throw "Cleanup regression tests failed"}

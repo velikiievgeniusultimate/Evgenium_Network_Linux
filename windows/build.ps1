@@ -50,6 +50,7 @@ if((Get-FileHash $pythonZip).Hash.ToLowerInvariant() -ne '90905e64a840557d8c1bc4
 $runtime=Join-Path $package 'port-runtime'
 Expand-Archive $pythonZip $runtime -Force
 Copy-Item (Join-Path $root '../src/public_port.py') $package
+foreach($file in 'zapret_cleanup.py','flowseal-catalog.json'){Copy-Item (Join-Path $root $file) $package}
 & (Join-Path $runtime 'python.exe') -I -c 'import ssl, asyncio'
 if($LASTEXITCODE){throw 'Public port runtime unavailable'}
 if(!$InnoCompiler){$InnoCompiler=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'}

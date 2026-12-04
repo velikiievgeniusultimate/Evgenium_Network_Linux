@@ -37,6 +37,11 @@ jobs:
         shell: powershell
         run: |
           & .\windows\support-checks-test.ps1 | Tee-Object "$env:RUNNER_TEMP\evgenium-windows\support-checks.log"
+      - name: Verify Zapret cleanup in an isolated Windows filesystem
+        shell: powershell
+        run: |
+          python .\windows\test_zapret_cleanup.py
+          if ($LASTEXITCODE) {throw "Cleanup regression tests failed"}
       - name: Test real non-administrator ACL and settings
         shell: powershell
         run: |
