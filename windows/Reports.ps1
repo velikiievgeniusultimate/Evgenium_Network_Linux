@@ -60,6 +60,10 @@ function Create-Report([switch]$Full,$Window) {
             $result=[EvgeniumProcess]::Run($exe,('diagnose '+$script:Sid),'',180000,$pump)
             if ($result.ExitCode -ne 0) {throw 'Диагностика сети не завершилась.'}
             $checks=$result.Output | ConvertFrom-Json
+            $outcome=$checks.engine.outcome
+            if($outcome -eq 'no_verified_exit'){$network='connect_failed'}
+            elseif($outcome -eq 'busy'){$network='timeout'}
+            elseif($outcome -ne 'ok'){$network='error'}
         } catch {
             if(!$Full){throw}
             $network=if($_.Exception.GetBaseException() -is [TimeoutException]){'timeout'}else{'error'}
@@ -109,6 +113,14 @@ function Invoke-DesktopReport($Window) {
     $Window.LastReport='Отчёт отправлен: '+$report.report_id
     $discord=$report.local.discord
     $summary='Отчёт доставлен разработчику.'
+    if($report.network_status -ne 'ok'){
+        $summary+=' Проверка VPN прервалась.'
+        if($report.checks.PSObject.Properties['engine']){
+            $outcome=$report.checks.engine.outcome
+            if($outcome -like 'local_*'){$summary+=' Сетевое ядро на компьютере не ответило.'}
+            if($outcome -eq 'no_verified_exit'){$summary+=' Эстонский выход не подтверждён.'}
+        }
+    }
     if($discord.PSObject.Properties['gateway']){
         $failed=@('dns','api','cdn','gateway' | Where-Object {$discord.$_ -ne 'ok'})
         if($failed.Count){$summary+=' Discord: сбой '+($failed -join ', ')+'.'}else{$summary+=' Discord: DNS, API, CDN и WebSocket доступны.'}

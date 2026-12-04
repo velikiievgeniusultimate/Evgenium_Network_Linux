@@ -33,18 +33,20 @@ const serviceName = "EvgeniumNetworkEngine"
 var version = "0.2.0"
 
 type Status struct {
-	Version        string `json:"version"`
-	State          string `json:"state"`
-	Message        string `json:"message"`
-	Route          string `json:"route"`
-	Protected      bool   `json:"protected"`
-	Updated        int64  `json:"updated"`
-	Restarts       int    `json:"restarts"`
-	Ranking        []Rank `json:"ranking"`
-	RankingSchema  int    `json:"ranking_schema"`
-	ConfigRevision string `json:"config_revision,omitempty"`
-	RussiaState    string `json:"russia_state,omitempty"`
-	RussiaMessage  string `json:"russia_message,omitempty"`
+	Version        string  `json:"version"`
+	State          string  `json:"state"`
+	Message        string  `json:"message"`
+	Route          string  `json:"route"`
+	Protected      bool    `json:"protected"`
+	Updated        int64   `json:"updated"`
+	Restarts       int     `json:"restarts"`
+	LastExitCode   *uint32 `json:"last_exit_code,omitempty"`
+	RecoveryReason string  `json:"recovery_reason,omitempty"`
+	Ranking        []Rank  `json:"ranking"`
+	RankingSchema  int     `json:"ranking_schema"`
+	ConfigRevision string  `json:"config_revision,omitempty"`
+	RussiaState    string  `json:"russia_state,omitempty"`
+	RussiaMessage  string  `json:"russia_message,omitempty"`
 }
 
 func dataDir(sid string) string {
@@ -347,7 +349,8 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 	st.RankingSchema = 2
 	needRank := (c.Policy.Route == "" || c.Policy.Route == "auto") && len(st.Ranking) == 0
 	desired := choose(c, st.Ranking)
-	failures := 0
+	failures, carrierChanges := 0, 0
+	var lastCarrierRebuild time.Time
 	lastNetworkCheck := time.Now()
 	lastRussiaCheck := time.Time{}
 	initialApps := appPaths(append(append([]string{}, c.Policy.Applications...), russiaApplications(c.Policy)...))
@@ -359,6 +362,19 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 		}
 		defer bridgeWork.Unlock()
 
+		if core != nil && core.dead() {
+			exitCode := uint32(core.cmd.ProcessState.ExitCode())
+			st.LastExitCode = &exitCode
+			st.RecoveryReason = "core_exited"
+			st.Restarts++
+			st.State = "recovering"
+			st.Message = "Сетевое ядро завершилось. Запускаю его снова."
+			writeStatus(e.sid, st)
+			core.stop()
+			core = nil
+			currentBridge.resetAllCarriers()
+			failures, carrierChanges = 0, 0
+		}
 		if core != nil && time.Since(lastNetworkCheck) > 30*time.Second {
 			lastNetworkCheck = time.Now()
 			changed := false
@@ -401,6 +417,7 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 				core, err = startCore(c, "vpn", false)
 			}
 			if err != nil {
+				st.RecoveryReason = "core_start_failed"
 				st.Message = "Не удалось запустить ядро. Повторяю автоматически."
 				writeStatus(e.sid, st)
 				core = nil
@@ -414,6 +431,15 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 				time.Sleep(100 * time.Millisecond)
 			}
 			if err != nil {
+				st.RecoveryReason = "adapter_unavailable"
+				if core.dead() {
+					code := uint32(core.cmd.ProcessState.ExitCode())
+					st.LastExitCode = &code
+					st.RecoveryReason = "core_exited"
+				}
+				st.Restarts++
+				st.Message = "Адаптер VPN не готов. Восстанавливаю его под защитой Windows."
+				writeStatus(e.sid, st)
 				core.stop()
 				core = nil
 				currentBridge.resetAllCarriers()
@@ -423,6 +449,8 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 				core.stop()
 				core = nil
 				currentBridge.resetAllCarriers()
+				st.RecoveryReason = "guard_unavailable"
+				st.Restarts++
 				st.Message = "Восстанавливаю защиту сетевого адаптера: " + err.Error()
 				writeStatus(e.sid, st)
 				return 3 * time.Second
@@ -455,6 +483,7 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 		if adapterError == nil && healthy(desired) {
 			failures = 0
 			st.State = "connected"
+			carrierChanges = 0
 			st.Message = "Подключено через Эстонию. IP: 38.180.164.67."
 			for i := range st.Ranking {
 				if st.Ranking[i].ID == desired {
@@ -465,29 +494,38 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 			failures++
 			st.State = "recovering"
 			st.Message = "Связь потеряна. Восстанавливаю автоматически; трафик защищён."
-			if core.dead() {
-				core.stop()
-				core = nil
-				currentBridge.resetAllCarriers()
-				st.Restarts++
-				return 2 * time.Second
-			}
 			if failures >= 2 {
 				failures = 0
+				carrierChanges++
 				next := following(c, st.Ranking, desired)
-				if next != "" {
-					desired = next
-					_ = currentBridge.route(desired)
+				if next == "" {
+					next = desired
 				}
-				// Recreate a stale WG/SOCKS session under the persistent guard.
-				// Selecting a different carrier alone can retain a dead association.
+				// WireGuard and its local TUN are independent of the outer carrier.
+				// Keep established application sockets and the existing WFP guard.
+				if adapterError == nil && !rebuildAfterCarriers(c.Policy.Route, len(st.Ranking), carrierChanges, lastCarrierRebuild, time.Now()) {
+					currentBridge.resetCarrier(desired)
+					_ = currentBridge.route(next)
+					desired, st.Route = next, next
+					st.RecoveryReason = "carrier_retry"
+					st.Message = "Проверяю резервное соединение. Адаптер VPN остаётся включён."
+					writeStatus(e.sid, st)
+					return time.Second
+				}
+				st.RecoveryReason = "adapter_unavailable"
+				if adapterError == nil {
+					st.RecoveryReason = "carriers_exhausted"
+					lastCarrierRebuild = time.Now()
+				}
+				desired = next
+				carrierChanges = 0
+				st.Restarts++
+				st.Message = "Восстанавливаю сетевой адаптер VPN."
+				writeStatus(e.sid, st)
 				core.stop()
 				core = nil
 				currentBridge.resetAllCarriers()
-				st.State = "recovering"
-				st.Message = "Пересоздаю соединение через резервный маршрут…"
-				writeStatus(e.sid, st)
-				return 100 * time.Millisecond
+				return time.Second
 			}
 		}
 		writeStatus(e.sid, st)
@@ -508,8 +546,11 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 				writeStatus(e.sid, st)
 				return false, 0
 			case svc.Cmd(128):
+				bridgeWork.Lock()
 				if next, x := readConfig(e.sid); x == nil {
 					c = next
+					failures, carrierChanges = 0, 0
+					lastCarrierRebuild = time.Time{}
 					st.ConfigRevision = c.Revision
 					lastRussiaCheck = time.Time{}
 					st.RussiaState = ""
@@ -527,6 +568,7 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 					currentBridge.resetAllCarriers()
 					timer.Reset(0)
 				}
+				bridgeWork.Unlock()
 			}
 		case <-timer.C:
 			timer.Reset(tick())
@@ -552,37 +594,15 @@ func diagnosticServer(sid string) (*http.Server, error) {
 			http.Error(w, "denied", 403)
 			return
 		}
-		deadline := time.Now().Add(30 * time.Second)
-		for !bridgeWork.TryLock() {
-			if time.Now().After(deadline) {
-				http.Error(w, "busy", 409)
-				return
-			}
-			select {
-			case <-r.Context().Done():
-				return
-			case <-time.After(100 * time.Millisecond):
-			}
+		if !diagnosticWork.TryLock() {
+			http.Error(w, "busy", http.StatusConflict)
+			return
 		}
-		defer bridgeWork.Unlock()
-		old := currentBridge.currentRoute()
-		defer currentBridge.route(old)
-		routes := probeAll(nil)
-		transfers := []TransferProbe{}
-		packets := map[string][]PacketProbe{}
-		for _, route := range routes {
-			if !route.Good {
-				continue
-			}
-			_ = currentBridge.route(route.ID)
-			transfers = append(transfers, uploadProbe(route.ID))
-			packets[route.ID] = udpPackets(routePort(route.ID))
-		}
-		_ = currentBridge.route(old)
-		services := serviceProbes(routePort(old))
+		defer diagnosticWork.Unlock()
+		report := diagnoseCarriers(r.Context(), sid)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{"routes": routes, "transfers": transfers, "packets": packets, "services": services})
+		_ = json.NewEncoder(w).Encode(report)
 	})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 180 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096}
 	go server.Serve(listener)

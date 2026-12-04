@@ -106,8 +106,22 @@ def clean_windows(body):
     for item in adapters:
         only(item, ('received_bytes', 'sent_bytes', 'received_errors', 'sent_errors', 'received_discards', 'sent_discards'))
         result['adapters'].append({k: number(v) for k, v in item.items()})
-    checks = only(body['checks'], ('routes', 'transfers', 'packets', 'services'))
+    checks = only(body['checks'], ('routes', 'transfers', 'packets', 'services', 'engine'))
     clean = dict(routes=[], transfers=[], packets={}, services=[])
+    if 'engine' in checks:
+        info = only(checks['engine'], ('outcome', 'phase', 'services_route', 'recovery', 'restarts', 'last_exit_code'))
+        engine = dict(
+            outcome=choice(info['outcome'], {'ok', 'busy', 'no_verified_exit', 'local_refused', 'local_denied', 'local_timeout', 'local_protocol', 'local_unavailable'}),
+            phase=choice(info['phase'], {'done', 'waiting', 'before_route', 'after_route', 'services', 'upload', 'udp'}),
+            restarts=number(info['restarts'], 2147483647),
+        )
+        if 'last_exit_code' in info:
+            engine['last_exit_code'] = number(info['last_exit_code'], 4294967295)
+        if 'services_route' in info:
+            engine['services_route'] = choice(info['services_route'], ROUTES)
+        if 'recovery' in info:
+            engine['recovery'] = choice(info['recovery'], {'core_exited', 'core_start_failed', 'guard_unavailable', 'carrier_retry', 'adapter_unavailable', 'carriers_exhausted'})
+        clean['engine'] = engine
     for key, maximum in (('routes', 3), ('transfers', 3), ('services', 7)):
         if not isinstance(checks.get(key), list) or len(checks[key]) > maximum:
             raise ValueError('probe_count')

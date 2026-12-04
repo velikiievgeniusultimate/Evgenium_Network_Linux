@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -144,32 +145,38 @@ func udpPackets(port int) []PacketProbe {
 }
 func serviceProbes(port int) []ServiceProbe {
 	targets := [][2]string{{"dns_https", "https://www.cloudflare.com/cdn-cgi/trace"}, {"discord_api", "https://discord.com/api/v10/gateway"}, {"discord_cdn", "https://cdn.discordapp.com/embed/avatars/0.png"}, {"vk", "https://vk.com/"}, {"github", "https://github.com/"}, {"telegram_web", "https://web.telegram.org/"}, {"adobe", "https://www.adobe.com/"}}
-	result := []ServiceProbe{}
-	for _, target := range targets {
-		start := time.Now()
-		client := socksClient(port, 6*time.Second)
-		req, _ := http.NewRequest("GET", target[1], nil)
-		if target[0] != "discord_api" {
-			req.Header.Set("Range", "bytes=0-1023")
-		}
-		response, e := client.Do(req)
-		r := ServiceProbe{Service: target[0], Millis: time.Since(start).Milliseconds()}
-		if e == nil {
-			r.HTTP = response.StatusCode
-			r.OK = response.StatusCode < 500
-			body, err := io.ReadAll(io.LimitReader(response.Body, 2048))
-			switch target[0] {
-			case "discord_api":
-				var gateway struct{ URL string }
-				r.OK = err == nil && (r.HTTP == http.StatusOK || r.HTTP == http.StatusPartialContent) && json.Unmarshal(body, &gateway) == nil && strings.TrimSuffix(gateway.URL, "/") == "wss://gateway.discord.gg"
-			case "discord_cdn":
-				r.OK = err == nil && (r.HTTP == http.StatusOK || r.HTTP == http.StatusPartialContent) && bytes.HasPrefix(body, []byte("\x89PNG\r\n\x1a\n"))
+	result := make([]ServiceProbe, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			start := time.Now()
+			client := socksClient(port, 6*time.Second)
+			req, _ := http.NewRequest("GET", target[1], nil)
+			if target[0] != "discord_api" {
+				req.Header.Set("Range", "bytes=0-1023")
 			}
-			response.Body.Close()
-		}
-		client.CloseIdleConnections()
-		result = append(result, r)
+			response, e := client.Do(req)
+			r := ServiceProbe{Service: target[0], Millis: time.Since(start).Milliseconds()}
+			if e == nil {
+				r.HTTP = response.StatusCode
+				r.OK = response.StatusCode < 500
+				body, err := io.ReadAll(io.LimitReader(response.Body, 2048))
+				switch target[0] {
+				case "discord_api":
+					var gateway struct{ URL string }
+					r.OK = err == nil && (r.HTTP == http.StatusOK || r.HTTP == http.StatusPartialContent) && json.Unmarshal(body, &gateway) == nil && strings.TrimSuffix(gateway.URL, "/") == "wss://gateway.discord.gg"
+				case "discord_cdn":
+					r.OK = err == nil && (r.HTTP == http.StatusOK || r.HTTP == http.StatusPartialContent) && bytes.HasPrefix(body, []byte("\x89PNG\r\n\x1a\n"))
+				}
+				response.Body.Close()
+			}
+			client.CloseIdleConnections()
+			result[i] = r
+		}()
 	}
+	wg.Wait()
 	return result
 }
 func uploadProbe(id string) TransferProbe {

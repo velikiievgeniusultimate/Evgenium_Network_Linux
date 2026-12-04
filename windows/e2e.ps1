@@ -269,6 +269,7 @@ try{
  $initialStatus=Read-EngineStatus
  $savedOrder=@($initialStatus.ranking | ForEach-Object {$_.id}) -join ','
  $oldRoute=$initialStatus.route
+ $beforeFailover=(Get-Process xray | Select-Object -First 1).Id
  if($oldRoute -ne $initialStatus.ranking[0].id){throw 'Automatic start did not use saved leader'}
  $rule='Evgenium-CI-Drop-Selected-Carrier'
  try{
@@ -277,6 +278,8 @@ try{
   $switched=$false
   for($i=0;$i -lt 32;$i++){Start-Sleep -Seconds 2;$s=Read-EngineStatus;if($s.state -eq 'connected' -and $s.route -ne $oldRoute){$switched=$true;break}}
   if(!$switched){throw 'Automatic carrier fallback failed'};Assert-Estonia
+  if((Get-Process xray | Select-Object -First 1).Id -ne $beforeFailover){throw 'Carrier failover restarted working TUN/core'}
+  Note 'Carrier failover preserved the Xray process and TUN session PASS.'
   Note ('Blocked '+$oldRoute+' -> automatic '+$s.route+' fallback PASS.')
  }finally{Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue}
  if((@((Read-EngineStatus).ranking | ForEach-Object {$_.id}) -join ',') -ne $savedOrder){throw 'Failover changed saved route order'}
@@ -343,6 +346,7 @@ public static class EvgConsentTest {
  }
  if(!$report.local.discord.PSObject.Properties['gateway']){throw 'Discord probe did not complete'}
  if($report.schema -ne 2 -or $report.local.temp.status -ne 'ok'){throw ('Full report missing real file checks: schema='+$report.schema+' temp='+($report.local.temp | ConvertTo-Json -Compress))}
+ if($report.network_status -ne 'ok' -or $report.checks.engine.outcome -ne 'ok' -or !$report.checks.engine.services_route){throw 'Missing verified engine observations'}
  if(@($report.checks.routes | Where-Object good).Count -lt 2){throw 'Fewer than two working carriers'}
  foreach($route in $report.checks.routes){Note ('Carrier: '+$route.id+' good='+$route.good+' Mbps='+$route.download_mbps)}
  Note ('GUI progress and packaged diagnostic upload acknowledged: '+$report.report_id)

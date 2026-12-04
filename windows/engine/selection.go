@@ -1,5 +1,7 @@
 package main
 
+import "time"
+
 type Rank struct {
 	ID    string  `json:"id"`
 	Label string  `json:"label"`
@@ -53,4 +55,13 @@ func following(c Config, ranks []Rank, current string) string {
 		return ""
 	}
 	return ranks[(position+1)%len(ranks)].ID
+}
+
+// A fixed route gets one renewed association before a core rebuild. In auto
+// mode each saved carrier gets a turn, even on a network with native UDP down.
+func rebuildAfterCarriers(mode string, count, attempts int, last, now time.Time) bool {
+	if mode != "" && mode != "auto" {
+		count = 1
+	}
+	return attempts >= max(2, count) && (last.IsZero() || now.Sub(last) >= time.Minute)
 }
