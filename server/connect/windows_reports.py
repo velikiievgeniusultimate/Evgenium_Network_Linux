@@ -53,10 +53,19 @@ def choice(value, options):
 
 def clean_local(checks):
     cleaned = {}
-    for key, check in only(checks, FOLDER_PROBES | BOOL_FIELDS.keys()).items():
+    for key, check in only(checks, FOLDER_PROBES | BOOL_FIELDS.keys() | {'discord'}).items():
         if isinstance(check, dict) and set(check) == {'status', 'elapsed_ms'}:
             cleaned[key] = dict(status=choice(check['status'], {'timeout', 'error'}),
                                 elapsed_ms=number(check['elapsed_ms'], 120000))
+        elif key == 'discord':
+            flags = ('installed', 'running', 'hosts_override', 'winws_running')
+            endpoints = ('dns', 'api', 'cdn', 'gateway')
+            rules = ('direct_app_rule', 'russia_app_rule')
+            only(check, flags + endpoints + rules)
+            cleaned[key] = {name: boolean(check[name]) for name in flags}
+            cleaned[key].update({name: boolean(check[name]) for name in rules if name in check})
+            for name in endpoints:
+                cleaned[key][name] = choice(check[name], {'ok', 'unexpected', 'timeout', 'tls', 'http', 'unreachable'})
         elif key in FOLDER_PROBES:
             only(check, ('kind', 'status', 'step', 'elapsed_ms', 'read_only', 'cleanup_ok'))
             cleaned[key] = dict(kind=choice(check['kind'], FOLDER_KINDS),

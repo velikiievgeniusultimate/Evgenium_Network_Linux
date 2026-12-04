@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $global:EvgeniumExitCode = 0
-$script:Version = '0.2.7'
+$script:Version = '0.2.8'
 $global:EvgeniumInstallerStarted = $false
 $script:Api = 'https://connect.velikiievgenius.com'
 $script:Manifest = 'https://raw.githubusercontent.com/velikiievgeniusultimate/Evgenium_Network_Linux/main/releases/windows/stable.json'
@@ -79,6 +79,28 @@ function Seal([string]$Value) {
 }
 function Unseal([string]$Value) {
     return [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($Value), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+function Invoke-ZapretCleanup {
+    $root=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'EvgeniumNetwork'
+    $python=Join-Path $root 'port-runtime\pythonw.exe'
+    $tool=Join-Path $root 'zapret_cleanup.py'
+    foreach($path in @($python,$tool,(Join-Path $root 'flowseal-catalog.json'))){
+        Assert-NoReparse $path
+        if(![IO.File]::Exists($path)){throw 'Компонент очистки отсутствует. Обновите установленное приложение.'}
+    }
+    try {
+        $p=Start-Process -FilePath $python -ArgumentList ('-I -B "'+$tool+'"') -Verb RunAs -WorkingDirectory $root -PassThru
+    }catch{throw 'Поиск отменён или Windows не предоставила доступ.'}
+    try {
+        while(!$p.WaitForExit(125)){[EvgeniumDesktop]::PumpEvents()}
+        switch($p.ExitCode){
+            0 {return 'Очистка Flowseal завершена.'}
+            2 {return 'Удаление отменено.'}
+            3 {return 'Подтверждённых компонентов Flowseal не обнаружено.'}
+            4 {return 'Некоторые компоненты остались. Подробности показаны в окне очистки.'}
+            default {throw 'Проверка Flowseal прервана.'}
+        }
+    }finally{$p.Dispose()}
 }
 function Is-Admin { return (New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 function Invoke-Elevated([string]$Action) {

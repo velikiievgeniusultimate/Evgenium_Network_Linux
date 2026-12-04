@@ -56,8 +56,16 @@ $beforeRoutes=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | ForEach-Object {"$
 try{
  $null=Set-Token $env:EVG_WINDOWS_E2E_TOKEN ('Windows CI '+$env:GITHUB_RUN_ID)
  # Exercise the actual packaged port client against HSVDS before changing routes.
- $localPort=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
- $localPort.Start()
+ # A port assigned for TCP can be reserved by Hyper-V for UDP. Reserve
+ # both loopback endpoints before asking the relay to publish either one.
+ for($attempt=0;$attempt -lt 12;$attempt++){
+  $localUdp=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
+  $localPort=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,$localUdp.Client.LocalEndPoint.Port)
+  try{$localPort.Start();break}catch{
+   $localUdp.Dispose();$localPort.Stop()
+   if($attempt -eq 11){throw}
+  }
+ }
  $share=[EvgeniumPort]::new()
  $external=[Net.Sockets.TcpClient]::new()
  try {
@@ -74,7 +82,6 @@ try{
    $stream=$peer.GetStream();$stream.ReadTimeout=5000
    foreach($byte in $probe){if($stream.ReadByte() -ne $byte){throw 'Public port data mismatch'}}
   }finally{$peer.Dispose()}
-  $localUdp=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,$localPort.LocalEndpoint.Port))
   $guestUdp=[Net.Sockets.UdpClient]::new()
   try {
    $guestUdp.Connect($public[0],[int]$public[1])
@@ -86,9 +93,9 @@ try{
    $null=$localUdp.Send($packet.Buffer,$packet.Buffer.Length,$packet.RemoteEndPoint)
    $reply=$guestUdp.ReceiveAsync()
    if(!$reply.Wait(8000) -or [Convert]::ToBase64String($reply.Result.Buffer) -ne [Convert]::ToBase64String($probe)){throw 'Public UDP reply mismatch'}
-  }finally{$guestUdp.Dispose();$localUdp.Dispose()}
+  }finally{$guestUdp.Dispose()}
   Note 'Public HSVDS port: external TCP and bidirectional UDP payloads reached Windows loopback PASS.'
- }finally{$external.Dispose();$share.Dispose();$localPort.Stop()}
+ }finally{$localUdp.Dispose();$external.Dispose();$share.Dispose();$localPort.Stop()}
  Remove-Item Env:EVG_WINDOWS_E2E_TOKEN
  # This SYSTEM task survives the runner losing its control channel.
  $action=New-ScheduledTaskAction -Execute $engine -Argument 'uninstall-all'
@@ -237,11 +244,67 @@ try{
  if((@((Read-EngineStatus).ranking | ForEach-Object {$_.id}) -join ',') -ne $savedOrder){throw 'Reconnect remeasured or changed order'}
  Note 'Saved order survives failover; new connection returns to leader PASS.'
  # Explicit user-authorized CI diagnostic account, no real user's report.
- $report=Create-Report -Full
+ # Use the installed GUI and its actual confirmation dialog. Direct calls into
+ # Create-Report do not exercise PowerShell event-handler scopes or the sender.
+ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+ $existing=@(Get-ChildItem -LiteralPath $script:Data -Filter 'report-*.json' | ForEach-Object Name)
+ $gui=Start-Process $exe -PassThru
+ function Find-EvgControl($Parent,[string]$Id){
+  $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,$Id)
+  $Parent.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
+ }
+ try{
+  for($i=0;$i -lt 100;$i++){$gui.Refresh();if($gui.MainWindowHandle -ne 0){break};Start-Sleep -Milliseconds 150}
+  $root=[Windows.Automation.AutomationElement]::FromHandle($gui.MainWindowHandle)
+  $button=Find-EvgControl $root 'supportReportButton'
+  if(!$button){throw 'Diagnostic button missing from installed GUI'}
+  $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  # WinForms MessageBox is a native top-level dialog, not a WPF button.
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class EvgConsentTest {
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+ [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr parent,int id);
+ [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,uint msg,IntPtr wp,IntPtr lp);
+ public static bool Confirm(int expected,string title){
+     IntPtr dialog=FindWindow("#32770",title);
+     uint pid;GetWindowThreadProcessId(dialog,out pid);
+     if(dialog==IntPtr.Zero || pid!=expected)return false;
+     IntPtr yes=GetDlgItem(dialog,6);
+     return yes!=IntPtr.Zero && PostMessage(yes,0xF5,IntPtr.Zero,IntPtr.Zero);
+ }
+}
+'@
+  $confirmed=$false
+  for($i=0;$i -lt 40;$i++){
+   $confirmed=[EvgConsentTest]::Confirm($gui.Id,'Полный анализ для разработчика')
+   if($confirmed){break};Start-Sleep -Milliseconds 250
+  }
+  if(!$confirmed){throw 'Diagnostic consent dialog missing'}
+  $timer=[Diagnostics.Stopwatch]::StartNew();$sawProgress=$false;$status=''
+  do {
+   Start-Sleep -Milliseconds 500
+   $element=Find-EvgControl $root 'supportReportStatus'
+   if($element){$status=$element.Current.Name}
+   if($status -like '*шаг *'){$sawProgress=$true}
+   if($status -like 'Отчёт доставлен*'){break}
+   if($status -and $status -notlike '*шаг *'){throw ('GUI analysis stopped: '+$status)}
+  }while($timer.Elapsed.TotalSeconds -lt 380)
+  if(!$sawProgress -or $status -notlike 'Отчёт доставлен*'){throw ('GUI diagnostic did not finish: '+$status)}
+  $new=@(Get-ChildItem -LiteralPath $script:Data -Filter 'report-*.json' | Where-Object {$_.Name -notin $existing})
+  if($new.Count -ne 1){throw 'Expected one new report'}
+  $report=Get-Content -LiteralPath $new[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+ }finally{
+  $null=Start-Process $exe -ArgumentList '--command','close-gui' -Wait
+  if(!$gui.WaitForExit(6000)){$gui.Kill()}
+ }
+ if(!$report.local.discord.PSObject.Properties['gateway']){throw 'Discord probe did not complete'}
  if($report.schema -ne 2 -or $report.local.temp.status -ne 'ok'){throw ('Full report missing real file checks: schema='+$report.schema+' temp='+($report.local.temp | ConvertTo-Json -Compress))}
  if(@($report.checks.routes | Where-Object good).Count -lt 2){throw 'Fewer than two working carriers'}
  foreach($route in $report.checks.routes){Note ('Carrier: '+$route.id+' good='+$route.good+' Mbps='+$route.download_mbps)}
- $id=Send-Report $report;Note ('UDP/DNS/service diagnostic upload acknowledged: '+$id)
+ Note ('GUI progress and packaged diagnostic upload acknowledged: '+$report.report_id)
  Assert-Estonia
  $stateHash=(Get-FileHash $script:StatePath).Hash
  $v=[version]$version;$newer=('{0}.{1}.{2}' -f $v.Major,$v.Minor,($v.Build+1));$fixture=Join-Path $output ('upgrade-fixture/Evgenium-Windows-'+$newer+'-x64-Setup.exe')

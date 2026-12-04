@@ -1,19 +1,28 @@
-﻿function Create-Report([switch]$Full,[scriptblock]$Progress) {
+﻿function Set-EvgAnalysisStep($Window,[string]$Label,[int]$Step,[int]$Total,[int]$Seconds) {
+    if($null -ne $Window){
+        $Window.SetReportProgress($Label,$Step,$Total,$Seconds)
+        [EvgeniumDesktop]::PumpEvents()
+    }
+}
+function Get-EvgTcpStatistics {
+    try { return [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics() } catch { return $null }
+}
+function Create-Report([switch]$Full,$Window) {
     $extras=$null;$network='ok'
     $checks=@{routes=@();transfers=@();packets=@{};services=@()}
-    $before=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
+    $before=Get-EvgTcpStatistics
     $exe=Join-Path $ExecutableDirectory 'EvgeniumEngine.exe'
     $gui=Join-Path $ExecutableDirectory 'Evgenium.exe'
     $pump=$null
-    if($Progress){$pump=[Action]{[EvgeniumDesktop]::PumpEvents()}}
+    if($Window){$pump=[Action]{[EvgeniumDesktop]::PumpEvents()}}
     if($Full) {
-        $plan=@(Get-EvgSupportPlan);$step=0;$total=$plan.Count+3
-        $budget=285
+        $plan=@(Get-EvgSupportPlan);$step=0;$total=$plan.Count+4
+        $budget=325
         foreach($task in $plan){$budget+=$task.seconds}
         $extras=@{}
         foreach($task in $plan){
             $step++
-            if($Progress){& $Progress $task.label $step $total $budget}
+            Set-EvgAnalysisStep $Window $task.label $step $total $budget
             $watch=[Diagnostics.Stopwatch]::StartNew()
             try {
                 $part=[EvgeniumProcess]::Run($gui,('--command support-check-'+$task.id),'',($task.seconds*1000),$pump)
@@ -25,7 +34,7 @@
             }
             $budget-=$task.seconds
         }
-        if($Progress){& $Progress 'Подготовка VPN для сетевого теста' ($step+1) $total 285}
+        Set-EvgAnalysisStep $Window 'Подготовка VPN для сетевого теста' ($step+1) $total 325
     }
     try {
         if (!(Tunnel-Running)) {$null=Connect-Vpn}
@@ -33,7 +42,19 @@
         if(!$Full){throw}
         $network='connect_failed'
     }
-    if($Progress){& $Progress 'Маршруты, отправка, UDP, DNS и доступность сервисов' ($step+2) $total 225}
+    if($Full){
+        Set-EvgAnalysisStep $Window 'Discord: приложение, DNS, API, CDN и WebSocket' ($step+2) $total 265
+        $watch=[Diagnostics.Stopwatch]::StartNew()
+        try {
+            $part=[EvgeniumProcess]::Run($gui,'--command support-check-discord','',40000,$pump)
+            if($part.ExitCode -ne 0){throw 'Discord probe failed'}
+            $extras.discord=$part.Output | ConvertFrom-Json
+        } catch {
+            $kind=if($_.Exception.GetBaseException() -is [TimeoutException]){'timeout'}else{'error'}
+            $extras.discord=@{status=$kind;elapsed_ms=[int]$watch.ElapsedMilliseconds}
+        }
+        Set-EvgAnalysisStep $Window 'Маршруты, отправка, UDP, DNS и доступность сервисов' ($step+3) $total 225
+    }
     if($network -eq 'ok'){
         try {
             $result=[EvgeniumProcess]::Run($exe,('diagnose '+$script:Sid),'',180000,$pump)
@@ -44,11 +65,15 @@
             $network=if($_.Exception.GetBaseException() -is [TimeoutException]){'timeout'}else{'error'}
         }
     }
-    $after=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetTcpIPv4Statistics()
+    $after=Get-EvgTcpStatistics
+    $counters=@{}
+    if($null -ne $before -and $null -ne $after){
+        $counters=@{tcp_sent=[Math]::Max(0,$after.SegmentsSent-$before.SegmentsSent);tcp_received=[Math]::Max(0,$after.SegmentsReceived-$before.SegmentsReceived);tcp_retransmitted=[Math]::Max(0,$after.SegmentsResent-$before.SegmentsResent)}
+    }
     $adapter=@(Get-NetAdapterStatistics -ErrorAction SilentlyContinue | Select-Object -First 64 | ForEach-Object {
         @{received_bytes=[long]$_.ReceivedBytes;sent_bytes=[long]$_.SentBytes;received_errors=[long]$_.ReceivedPacketErrors;sent_errors=[long]$_.OutboundPacketErrors;received_discards=[long]$_.ReceivedDiscardedPackets;sent_discards=[long]$_.OutboundDiscardedPackets}
     })
-    $report=@{schema=1;event='support_bundle';system='windows';manager=$script:Version;report_id=([Guid]::NewGuid().ToString('N'));time=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds();os_build=[Environment]::OSVersion.Version.Build;checks=$checks;counters=@{tcp_sent=[Math]::Max(0,$after.SegmentsSent-$before.SegmentsSent);tcp_received=[Math]::Max(0,$after.SegmentsReceived-$before.SegmentsReceived);tcp_retransmitted=[Math]::Max(0,$after.SegmentsResent-$before.SegmentsResent)};adapters=$adapter}
+    $report=@{schema=1;event='support_bundle';system='windows';manager=$script:Version;report_id=([Guid]::NewGuid().ToString('N'));time=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds();os_build=[Environment]::OSVersion.Version.Build;checks=$checks;counters=$counters;adapters=$adapter}
     if($Full){$report.schema=2;$report.local=$extras;$report.network_status=$network}
     Protect-Directory $script:Data
     $path=Join-Path $script:Data ('report-'+$report.report_id+'.json')
@@ -67,4 +92,29 @@ function Send-Report($Report) {
         if (!$reply.ok -or $reply.report_id -cne $Report.report_id) {throw 'Сервер не подтвердил сохранение отчёта.'}
         return $Report.report_id
     } finally {$body=$null}
+}
+
+function Invoke-DesktopReport($Window) {
+    $report=Create-Report -Full -Window $Window
+    $total=@(Get-EvgSupportPlan).Count+4
+    Set-EvgAnalysisStep $Window 'Отправка отчёта разработчику' $total $total 45
+    try {
+        $app=Join-Path $ExecutableDirectory 'Evgenium.exe'
+        $sent=[EvgeniumProcess]::Run($app,('--command support-send --result-id '+$report.report_id),'',46000,[Action]{[EvgeniumDesktop]::PumpEvents()})
+        if($sent.ExitCode -ne 0 -or $sent.Output -cne $report.report_id){throw 'Сервер не подтвердил получение.'}
+    } catch {
+        $Window.LastReport='Отчёт сохранён на устройстве. Сервер не подтвердил отправку.'
+        throw $Window.LastReport
+    }
+    $Window.LastReport='Отчёт отправлен: '+$report.report_id
+    $discord=$report.local.discord
+    $summary='Отчёт доставлен разработчику.'
+    if($discord.PSObject.Properties['gateway']){
+        $failed=@('dns','api','cdn','gateway' | Where-Object {$discord.$_ -ne 'ok'})
+        if($failed.Count){$summary+=' Discord: сбой '+($failed -join ', ')+'.'}else{$summary+=' Discord: DNS, API, CDN и WebSocket доступны.'}
+        if($discord.russia_app_rule){$summary+=' Для приложения задан российский маршрут.'}
+        elseif($discord.direct_app_rule){$summary+=' Для приложения включён обход VPN.'}
+    }else{$summary+=' Проверка Discord не завершилась.'}
+    $Window.FinishReportProgress($summary)
+    return $report
 }

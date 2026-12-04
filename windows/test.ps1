@@ -28,3 +28,7 @@ $probe=$worker.Output | ConvertFrom-Json
 if($probe.status -ne 'ok' -or !$probe.cleanup_ok){throw "Packaged support file test failed: $($probe | ConvertTo-Json -Compress)"}
 Write-Output 'Packaged support worker returned a successful local file probe: PASS'
 Write-Output 'GUI package, strict update validation, DPAPI, ACL, private key pipes and safe uninstall traversal: PASS'
+
+$runtime=Join-Path $Package 'port-runtime\python.exe'
+& $runtime -I -B -c 'import runpy,sys; p=sys.argv[2]; sys.path.insert(0,sys.argv[1]); sys.argv=[p,sys.argv[3]]; runpy.run_path(p,run_name=__name__)' $Package (Join-Path $PSScriptRoot 'test_zapret_cleanup.py') CleanupTest.test_confirm_cleanup
+if($LASTEXITCODE){throw 'Bundled ownership-aware cleanup failed'}
