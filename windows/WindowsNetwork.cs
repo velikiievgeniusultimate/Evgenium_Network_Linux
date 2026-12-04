@@ -81,7 +81,7 @@ public static class EvgeniumWindowsNetwork {
         using(var sock=new Socket(ip.AddressFamily,SocketType.Stream,ProtocolType.Tcp)) {
             try {
                 var ar=sock.BeginConnect(ip,uri.Port,null,null);
-                using(var done=ar.AsyncWaitHandle) { if(!done.WaitOne(1200)) return false; }
+                using(var done=ar.AsyncWaitHandle) { if(!done.WaitOne(5200)) return false; }
                 sock.EndConnect(ar);
                 return false;
             } catch(SocketException e) { return e.SocketErrorCode==SocketError.ConnectionRefused; }
@@ -89,10 +89,15 @@ public static class EvgeniumWindowsNetwork {
     }
     public static bool ProxyIsManaged() {
         foreach(var hive in new[]{Registry.CurrentUser,Registry.LocalMachine}) {
-            using(var control=hive.OpenSubKey(@"Software\Policies\Microsoft\Internet Explorer\Control Panel"))
-                if(control!=null && Convert.ToInt32(control.GetValue("Proxy",0))!=0) return true;
-            using(var settings=hive.OpenSubKey(@"Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings"))
-                if(settings!=null && settings.ValueCount>0) return true;
+            using(var control=hive.OpenSubKey(@"Software\Policies\Microsoft\Internet Explorer\Control Panel")) {
+                if(control!=null && (Convert.ToInt32(control.GetValue("Proxy",0))!=0 ||
+                                     Convert.ToInt32(control.GetValue("Autoconfig",0))!=0)) return true;
+            }
+            using(var settings=hive.OpenSubKey(@"Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings")) {
+                if(settings==null) continue;
+                foreach(var name in new[]{"ProxySettingsPerUser","ProxyEnable","ProxyServer","ProxyOverride","AutoConfigURL"})
+                    if(settings.GetValue(name)!=null) return true;
+            }
         }
         return false;
     }

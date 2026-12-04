@@ -123,6 +123,11 @@ try{
   $listener.Stop()
   [EvgeniumWindowsNetwork]::SetManualProxy(3,$deadProxy)
   if(![EvgeniumWindowsNetwork]::UsesManualProxy($deadProxy)){throw 'WinINet did not apply fixture'}
+  $proxyFlags=[EvgeniumWindowsNetwork]::ProxyFlags()
+  $managed=[EvgeniumWindowsNetwork]::ProxyIsManaged()
+  $refused=[EvgeniumWindowsNetwork]::RefusedLocalProxy($deadProxy)
+  Note ("Disposable proxy fixture: flags=$proxyFlags managed=$managed refused=$refused")
+  if($managed -or !$refused -or !$((Get-EvgRefusedProxy))){throw 'Disposable Windows proxy fixture does not match an abandoned manual endpoint'}
   $broken=Test-EvgWindowsPath $false
   if($broken.estonia -or $broken.discord){throw 'Expected proxied Windows requests to fail'}
   $session=[Microsoft.PowerShell.Commands.WebRequestSession]::new()
