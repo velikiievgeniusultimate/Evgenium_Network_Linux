@@ -113,7 +113,8 @@ func request(port int, addr string, limit int64) ([]byte, error) {
 }
 
 // Two independent HTTPS checks avoid treating one external API outage as a
-// broken VPN. Both must still report the exact expected Estonia exit.
+// broken VPN. The fallback uses a TLS-validated IP literal so DNS loss alone
+// does not tear down the adapter. A positive response must match the expected IP.
 func confirmedExit(port int, timeout time.Duration) bool {
 	return confirmedExpectedExit(port, "38.180.164.67", timeout)
 }
@@ -121,7 +122,7 @@ func confirmedExpectedExit(port int, expected string, timeout time.Duration) boo
 	client := socksClient(port, timeout)
 	defer client.CloseIdleConnections()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return checkExit(client, [2]string{"https://api.ipify.org", "https://www.cloudflare.com/cdn-cgi/trace"}, expected, timeout)
+	return checkExit(client, [2]string{"https://api.ipify.org", "https://1.1.1.1/cdn-cgi/trace"}, expected, timeout)
 }
 func healthy(id string) bool { return confirmedExit(routePort(id), 7*time.Second) }
 func probe(t Transport) Rank {
