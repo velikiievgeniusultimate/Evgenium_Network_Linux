@@ -35,24 +35,7 @@ function Show-Gui([switch]$WidgetOnly) {
                     if(!(Read-State).token){throw 'Подтвердите токен перед отправкой отчёта.'}
                     $answer=[Windows.Forms.MessageBox]::Show('Проверю папки, права, ошибки Photoshop и Telegram, сеть и VPN. В локальных папках создам и удалю только небольшие тестовые файлы. В отчёт уйдут технические результаты и счётчики. Имена файлов, пути, содержимое, токен и ключи туда не попадут. Обычно это занимает несколько минут. Начать?','Полный анализ для разработчика',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Information)
                     if($answer -ne [Windows.Forms.DialogResult]::Yes){return}
-                    $progress={param($label,$step,$total,$remaining)
-                        $window.SetReportProgress($label,$step,$total,[int]$remaining)
-                        [EvgeniumDesktop]::PumpEvents()
-                    }.GetNewClosure()
-                    $report=Create-Report -Full -Progress $progress
-                    $total=@(Get-EvgSupportPlan).Count+3
-                    & $progress 'Отправка отчёта разработчику' $total $total 45
-                    try {
-                        $app=Join-Path $ExecutableDirectory 'Evgenium.exe'
-                        $sent=[EvgeniumProcess]::Run($app,('--command support-send --result-id '+$report.report_id),'',46000,[Action]{[EvgeniumDesktop]::PumpEvents()})
-                        if($sent.ExitCode -ne 0 -or $sent.Output -cne $report.report_id){throw 'Сервер не подтвердил получение.'}
-                        $window.LastReport='Отчёт отправлен: '+$report.report_id
-                        $window.FinishReportProgress('Отчёт доставлен разработчику.')
-                    } catch {
-                        $window.LastReport='Отчёт сохранён на устройстве. Сервер не подтвердил отправку.'
-                        $window.FinishReportProgress($window.LastReport)
-                        throw $window.LastReport
-                    }
+                    $null=Invoke-DesktopReport $window
                 }
             }
             Snapshot-Desktop $window

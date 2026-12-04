@@ -237,11 +237,49 @@ try{
  if((@((Read-EngineStatus).ranking | ForEach-Object {$_.id}) -join ',') -ne $savedOrder){throw 'Reconnect remeasured or changed order'}
  Note 'Saved order survives failover; new connection returns to leader PASS.'
  # Explicit user-authorized CI diagnostic account, no real user's report.
- $report=Create-Report -Full
+ # Use the installed GUI and its actual confirmation dialog. Direct calls into
+ # Create-Report do not exercise PowerShell event-handler scopes or the sender.
+ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+ $existing=@(Get-ChildItem -LiteralPath $script:Data -Filter 'report-*.json' | ForEach-Object Name)
+ $gui=Start-Process $exe -PassThru
+ function Find-EvgControl($Parent,[string]$Id){
+  $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,$Id)
+  $Parent.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
+ }
+ try{
+  for($i=0;$i -lt 100;$i++){$gui.Refresh();if($gui.MainWindowHandle -ne 0){break};Start-Sleep -Milliseconds 150}
+  $root=[Windows.Automation.AutomationElement]::FromHandle($gui.MainWindowHandle)
+  $button=Find-EvgControl $root 'supportReportButton'
+  if(!$button){throw 'Diagnostic button missing from installed GUI'}
+  $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  for($i=0;$i -lt 40;$i++){
+   $yes=Find-EvgControl $root '6' # Win32 IDYES, independent of OS language
+   if($yes){break};Start-Sleep -Milliseconds 250
+  }
+  if(!$yes){throw 'Diagnostic consent dialog missing'}
+  $yes.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  $timer=[Diagnostics.Stopwatch]::StartNew();$sawProgress=$false;$status=''
+  do {
+   Start-Sleep -Milliseconds 500
+   $element=Find-EvgControl $root 'supportReportStatus'
+   if($element){$status=$element.Current.Name}
+   if($status -like '*шаг *'){$sawProgress=$true}
+   if($status -like 'Отчёт доставлен*'){break}
+   if($status -and $status -notlike '*шаг *'){throw ('GUI analysis stopped: '+$status)}
+  }while($timer.Elapsed.TotalSeconds -lt 380)
+  if(!$sawProgress -or $status -notlike 'Отчёт доставлен*'){throw ('GUI diagnostic did not finish: '+$status)}
+  $new=@(Get-ChildItem -LiteralPath $script:Data -Filter 'report-*.json' | Where-Object {$_.Name -notin $existing})
+  if($new.Count -ne 1){throw 'Expected one new report'}
+  $report=Get-Content -LiteralPath $new[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+ }finally{
+  $null=Start-Process $exe -ArgumentList '--command','close-gui' -Wait
+  if(!$gui.WaitForExit(6000)){$gui.Kill()}
+ }
+ if(!$report.local.discord.PSObject.Properties['gateway']){throw 'Discord probe did not complete'}
  if($report.schema -ne 2 -or $report.local.temp.status -ne 'ok'){throw ('Full report missing real file checks: schema='+$report.schema+' temp='+($report.local.temp | ConvertTo-Json -Compress))}
  if(@($report.checks.routes | Where-Object good).Count -lt 2){throw 'Fewer than two working carriers'}
  foreach($route in $report.checks.routes){Note ('Carrier: '+$route.id+' good='+$route.good+' Mbps='+$route.download_mbps)}
- $id=Send-Report $report;Note ('UDP/DNS/service diagnostic upload acknowledged: '+$id)
+ Note ('GUI progress and packaged diagnostic upload acknowledged: '+$report.report_id)
  Assert-Estonia
  $stateHash=(Get-FileHash $script:StatePath).Hash
  $v=[version]$version;$newer=('{0}.{1}.{2}' -f $v.Major,$v.Minor,($v.Build+1));$fixture=Join-Path $output ('upgrade-fixture/Evgenium-Windows-'+$newer+'-x64-Setup.exe')

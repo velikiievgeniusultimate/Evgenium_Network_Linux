@@ -198,11 +198,85 @@ function Get-EvgSupportEvents {
     return $counts
 }
 
+function Get-EvgDiscordStatus([scriptblock]$Probe) {
+    try { if(& $Probe){return 'ok'};return 'unexpected' }
+    catch {
+        $reason=$_.Exception.GetBaseException()
+        if($reason -is [OperationCanceledException] -or $reason -is [TimeoutException]){return 'timeout'}
+        if($reason -is [Net.WebException]){
+            if($reason.Status -eq 'Timeout'){return 'timeout'}
+            if($reason.Status -in @('TrustFailure','SecureChannelFailure')){return 'tls'}
+            if($reason.Response){return 'http'}
+        }
+        if($reason -is [Security.Authentication.AuthenticationException]){return 'tls'}
+        return 'unreachable'
+    }
+}
+function Test-EvgDiscordEndpoint([string]$Uri,[bool]$Image) {
+    $request=[Net.HttpWebRequest]::Create($Uri)
+    $request.Timeout=5000;$request.ReadWriteTimeout=3500;$request.AllowAutoRedirect=$false
+    $response=$request.GetResponse()
+    try {
+        if([int]$response.StatusCode -ne 200){return $false}
+        $stream=$response.GetResponseStream()
+        if($Image){
+            $bytes=New-Object byte[] 8
+            for($i=0;$i -lt 8;$i++){$value=$stream.ReadByte();if($value -lt 0){return $false};$bytes[$i]=$value}
+            return [BitConverter]::ToString($bytes) -eq '89-50-4E-47-0D-0A-1A-0A'
+        }
+        $bytes=New-Object byte[] 2048;$n=0
+        while($n -lt $bytes.Length){$r=$stream.Read($bytes,$n,$bytes.Length-$n);if(!$r){break};$n+=$r}
+        if($n -eq $bytes.Length){return $false}
+        $json=[Text.Encoding]::UTF8.GetString($bytes,0,$n) | ConvertFrom-Json
+        return $json.url -match '^wss://gateway\.discord\.gg/?$'
+    }finally{$response.Close()}
+}
+function Test-EvgDiscordGateway {
+    $socket=[Net.WebSockets.ClientWebSocket]::new()
+    $deadline=[Threading.CancellationTokenSource]::new(7000)
+    try{
+        $null=$socket.ConnectAsync([Uri]'wss://gateway.discord.gg/?v=10&encoding=json',$deadline.Token).GetAwaiter().GetResult()
+        $buffer=New-Object byte[] 4096;$n=0
+        do{
+            $part=$socket.ReceiveAsync([ArraySegment[byte]]::new($buffer,$n,$buffer.Length-$n),$deadline.Token).GetAwaiter().GetResult()
+            if($part.MessageType -ne 'Text'){return $false}
+            $n+=$part.Count
+            if($n -ge $buffer.Length){return $false}
+        }until($part.EndOfMessage)
+        $message=[Text.Encoding]::UTF8.GetString($buffer,0,$n) | ConvertFrom-Json
+        return ($message.op -eq 10 -and $message.d.heartbeat_interval -gt 0)
+    }finally{$socket.Dispose();$deadline.Dispose()}
+}
+function Get-EvgDiscordCheck {
+    $installed=$false
+    foreach($name in 'Discord','DiscordPTB','DiscordCanary','DiscordDevelopment'){
+        if(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA ($name+'\Update.exe'))){$installed=$true}
+    }
+    $hosts=Join-Path ([Environment]::SystemDirectory) 'drivers\etc\hosts'
+    $overrides=[bool](Select-String -LiteralPath $hosts -Pattern '^\s*[^#\s]+\s+[^#]*\b(discord\.com|discordapp\.com|discord\.gg)\b' -Quiet -ErrorAction SilentlyContinue)
+    return @{
+        installed=$installed;running=[bool](Get-Process Discord,DiscordPTB,DiscordCanary,DiscordDevelopment -ErrorAction SilentlyContinue)
+        hosts_override=$overrides;winws_running=[bool](Get-Process winws,winws2 -ErrorAction SilentlyContinue)
+        dns=Get-EvgDiscordStatus {
+            foreach($hostname in 'discord.com','cdn.discordapp.com','gateway.discord.gg'){
+                $lookup=[Net.Dns]::GetHostAddressesAsync($hostname)
+                if(!$lookup.Wait(1500)){throw [TimeoutException]::new()}
+                if(!$lookup.Result.Length){return $false}
+            }
+            return $true
+        }
+        api=Get-EvgDiscordStatus {Test-EvgDiscordEndpoint 'https://discord.com/api/v10/gateway' $false}
+        cdn=Get-EvgDiscordStatus {Test-EvgDiscordEndpoint 'https://cdn.discordapp.com/embed/avatars/0.png' $true}
+        gateway=Get-EvgDiscordStatus {Test-EvgDiscordGateway}
+    }
+}
+
 function Invoke-EvgSupportCheck([string]$Id) {
     switch ($Id) {
         {$_ -in @('temp','desktop','documents','downloads','telegram_files')} { Test-EvgSupportFile (Get-EvgKnownPath $Id);break }
         {$_ -in @('shell_desktop','shell_downloads')} { Test-EvgSupportShell (Get-EvgKnownPath $Id);break }
         'applications' { Get-EvgSupportAppState }
+        'discord' { Get-EvgDiscordCheck }
         'storage' { Get-EvgSupportStorage }
         'settings' { Get-EvgSupportSettings }
         'events' { Get-EvgSupportEvents }
