@@ -104,6 +104,7 @@ class Findings:
         self.files = {}
         self.dirs = set()
         self.skipped = 0
+        self.possible = set()
 
     def remember(self, path, data):
         self.files[path] = hashlib.sha256(data).hexdigest()
@@ -142,7 +143,11 @@ class Findings:
                         self.package(folder)
                     for n in names:
                         path = folder/n
-                        if n.lower() == 'zapret_hosts.txt':
+                        if n.lower() in EXECUTABLES and path not in self.files:
+                            data = read_small(path)
+                            if data and any(official(rel,data) for rel in (n.lower(),'bin/'+n.lower())):
+                                self.possible.add(path)
+                        elif n.lower() == 'zapret_hosts.txt':
                             data = read_small(path, 512*1024)
                             if data:
                                 rest, count = hosts_without_blocks(data)
@@ -332,13 +337,19 @@ def main():
     found=Findings()
     system=system_directory()
     found.scan(fixed_disks(), excluded=(system.parent,Path(__file__).resolve().parent))
-    processes=active_processes(found)
+    processes=active_processes(found) if found.roots else {}
+    uncertain={str(path) for path in found.possible if path not in found.files}
     services={}
     for name in ('zapret',*DRIVERS):
         p,marker=service_image(name)
         if service_owned(name,p,marker,found):services[name]=p
+        elif p:uncertain.add(name+' — '+str(p))
     hosts=system/'drivers/etc/hosts'
-    data=read_small(hosts,512*1024) if hosts.exists() else None
+    try:
+        data=read_small(hosts,512*1024) if hosts.exists() else None
+    except OSError:
+        found.skipped+=1
+        data=None
     remainder,blocks=hosts_without_blocks(data) if data else (None,0)
     archives=[str(p) for p in found.files if not any(r in p.parents for r in found.roots)]
     locations=sorted(map(str,found.roots))+archives
@@ -346,6 +357,7 @@ def main():
     if len(locations)>15:details+=f'\n… ещё {len(locations)-15}'
     status=f'Файлов: {len(found.files)}. Процессов: {len(processes)}. Блоков hosts: {blocks}.\nСлужбы: '+(', '.join(services) or 'нет')+'.'
     if found.skipped:status+=f'\nНедоступных мест при поиске: {found.skipped}.'
+    if uncertain:status+='\nСовпадения без доказанной связи с Flowseal (будут сохранены):\n'+'\n'.join(sorted(uncertain)[:8])
     if not (found.files or services or blocks):
         dialog('Подтверждённых компонентов Flowseal не обнаружено.\n'+status)
         return 3

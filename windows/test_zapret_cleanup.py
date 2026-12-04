@@ -55,6 +55,24 @@ class CleanupTest(unittest.TestCase):
             self.assertEqual(z.hosts_without_blocks(partial),(partial,0))
 
     @unittest.skipUnless(os.name=='nt','Windows file handles')
+    def test_confirm_cleanup(self):
+        sysdir=self.root/'Windows/System32'
+        hosts=sysdir/'drivers/etc/hosts';hosts.parent.mkdir(parents=True)
+        hosts.write_bytes(b'127.0.0.1 localhost\r\n1.1.1.1 test.invalid\r\n2.2.2.2 cdn.test.invalid\r\n')
+        private=self.pkg/'keep.txt';private.write_bytes(b'own data')
+        for name,value in [('fixed_disks',[self.root]),('system_directory',sysdir),('service_image',(None, False)),('active_processes',{})]:
+            mock=patch.object(z,name,return_value=value);mock.start();self.addCleanup(mock.stop)
+        with patch.object(z,'dialog',return_value=False):
+            self.assertEqual(z.main(),2)
+        self.assertTrue(self.exe.exists());self.assertTrue(self.archive.exists())
+        with patch.object(z,'dialog',return_value=True):
+            self.assertEqual(z.main(),0)
+            self.assertEqual(z.main(),3)
+        self.assertFalse(self.exe.exists());self.assertFalse(self.marker.exists());self.assertFalse(self.archive.exists())
+        self.assertEqual(private.read_bytes(),b'own data')
+        self.assertEqual(hosts.read_bytes(),b'127.0.0.1 localhost\r\n')
+
+    @unittest.skipUnless(os.name=='nt','Windows file handles')
     def test_remove_pinned_file_and_preserve_links_changes(self):
         found=z.Findings();found.scan([self.root])
         self.exe.write_bytes(b'changed after consent')
