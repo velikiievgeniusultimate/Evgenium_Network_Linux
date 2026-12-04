@@ -88,7 +88,7 @@ function Send-Report($Report) {
     $key=Invoke-Engine 'pubkey' (Unseal $state.private_key)
     $body=@{token=(Unseal $state.token);device=$state.device;public_key=$key;report=$Report} | ConvertTo-Json -Depth 15 -Compress
     try {
-        $reply=Invoke-RestMethod -UseBasicParsing -Method Post -Uri ($script:Api+'/api/report') -WebSession $session -Headers @{'X-CSRF-Token'=$csrf} -MaximumRedirection 0 -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
+        $reply=Invoke-EvgApiJson $session '/api/report' 30 $csrf ([Text.Encoding]::UTF8.GetBytes($body))
         if (!$reply.ok -or $reply.report_id -cne $Report.report_id) {throw 'Сервер не подтвердил сохранение отчёта.'}
         return $Report.report_id
     } finally {$body=$null}

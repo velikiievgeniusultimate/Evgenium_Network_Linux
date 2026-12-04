@@ -1,11 +1,44 @@
-﻿function Get-EvgSessionCsrf($Session) {
-    $request=@{Uri=($script:Api+'/api/session');WebSession=$Session;UseBasicParsing=$true;MaximumRedirection=0}
-    try {$reply=Invoke-RestMethod @request -TimeoutSec 6}
+﻿function Invoke-EvgApiJson($Session,[string]$Path,[int]$Seconds,[string]$Csrf='',[byte[]]$Body=$null) {
+    $request=[Net.HttpWebRequest]::Create($script:Api+$Path)
+    $request.AllowAutoRedirect=$false
+    $request.Timeout=$Seconds*1000
+    $request.ReadWriteTimeout=$Seconds*1000
+    $request.CookieContainer=$Session.Cookies
+    if($Session.Proxy){$request.Proxy=$null}else{$request.Proxy=[Net.WebRequest]::GetSystemWebProxy()}
+    if($null -ne $Body){
+        $request.Method='POST'
+        $request.Headers['X-CSRF-Token']=$Csrf
+        $request.ContentType='application/json'
+        $request.ContentLength=$Body.Length
+        $stream=$request.GetRequestStream()
+        try{$stream.Write($Body,0,$Body.Length)}finally{$stream.Dispose()}
+    }
+    $response=$request.GetResponse()
+    try {
+        if([int]$response.StatusCode -ne 200){throw 'Сервер отклонил запрос.'}
+        $stream=$response.GetResponseStream()
+        $buffer=New-Object byte[] 16384
+        $length=0
+        while($length -lt $buffer.Length){
+            $n=$stream.Read($buffer,$length,$buffer.Length-$length)
+            if(!$n){break}
+            $length+=$n
+        }
+        if($length -eq $buffer.Length){throw 'Слишком большой ответ сервера.'}
+        return ([Text.Encoding]::UTF8.GetString($buffer,0,$length) | ConvertFrom-Json)
+    }finally{$response.Dispose()}
+}
+
+function Get-EvgSessionCsrf($Session) {
+    try {$reply=Invoke-EvgApiJson $Session '/api/session' 6}
     catch {
-        # Only replay the read-only handshake. The authenticated POST is sent once.
-        if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) {throw}
+        # Retry only the handshake, never the authenticated POST. No process-wide
+        # proxy mutation, HTTP redirect, or physical-interface route is needed.
+        $errorInfo=$_.Exception
+        while($errorInfo -and $errorInfo -isnot [Net.WebException]){$errorInfo=$errorInfo.InnerException}
+        if(!$errorInfo -or $errorInfo.Status -eq [Net.WebExceptionStatus]::ProtocolError){throw}
         $Session.Proxy=[Net.WebProxy]::new()
-        $reply=Invoke-RestMethod @request -TimeoutSec 10
+        $reply=Invoke-EvgApiJson $Session '/api/session' 12
     }
     if ($reply.csrf -notmatch '^[A-Za-z0-9_-]{20,128}$') {throw 'Сервер не подтвердил сессию.'}
     return $reply.csrf
@@ -64,6 +97,29 @@ function Test-EvgWindowsPath([bool]$WithoutProxy) {
     return [pscustomobject]@{estonia=$ok[0];discord=$ok[1]}
 }
 
+# Retain only the previous flags and an already verified loopback endpoint.
+# If the user changes proxy settings during the connection, their edit wins.
+function Restore-EvgProxy {
+    $path=Join-Path $script:Data 'proxy-restore.json'
+    if(![IO.File]::Exists($path)){return}
+    Assert-NoReparse $path
+    $saved=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $flags=[int]$saved.flags
+    $server=[string]$saved.server
+    if($flags -notin @(2,3,10,11) -or $server -notmatch '^(127(?:\.\d{1,3}){3}|\[::1\]):[1-9]\d{0,4}$'){throw 'Не удалось прочитать прежние параметры прокси.'}
+    if(![EvgeniumWindowsNetwork]::ProxyIsManaged() -and [EvgeniumWindowsNetwork]::ProxyFlags() -eq (($flags -bor 1) -band (-bnot 2)) -and [EvgeniumWindowsNetwork]::ProxyServer() -ceq $server){
+        [EvgeniumWindowsNetwork]::SetManualProxy($flags,$server)
+    }
+    Remove-Item -LiteralPath $path -Force
+}
+
+function Get-EvgRefusedProxy {
+    $flags=[EvgeniumWindowsNetwork]::ProxyFlags()
+    if($flags -notin @(2,3,10,11) -or [EvgeniumWindowsNetwork]::ProxyIsManaged()){return}
+    $server=[EvgeniumWindowsNetwork]::ProxyServer()
+    if([EvgeniumWindowsNetwork]::RefusedLocalProxy($server)){return [pscustomobject]@{flags=$flags;server=$server}}
+}
+
 function Repair-EvgWindowsPath {
     $normal=Test-EvgWindowsPath $false
     if($normal.estonia -and $normal.discord){return 'Проверено из Windows: выход через Эстонию и API Discord доступны.'}
@@ -74,25 +130,26 @@ function Repair-EvgWindowsPath {
         if(!$direct.discord){$failed+='API Discord'}
         return ('Туннель поднят. Через сетевой адаптер Windows не удалось подтвердить: '+($failed -join ', ')+'. Подробности покажет полный анализ.')
     }
-    $flags=[EvgeniumWindowsNetwork]::ProxyFlags()
-    $server=[EvgeniumWindowsNetwork]::ProxyServer()
-    $manual=($flags -band 2) -ne 0
-    $pac=($flags -band 4) -ne 0
-    if($normal.estonia -or $normal.discord -or !$manual -or $pac -or [EvgeniumWindowsNetwork]::ProxyIsManaged() -or ![EvgeniumWindowsNetwork]::RefusedLocalProxy($server)) {
+    $proxy=Get-EvgRefusedProxy
+    if($normal.estonia -or $normal.discord -or !$proxy){
         return 'Через адаптер VPN Эстония и Discord доступны. Системный путь приложений отличается. Проверьте параметры прокси Windows и исключения VPN.'
     }
+    $flags=$proxy.flags
+    $server=$proxy.server
     # Re-read immediately before changing settings. Keep the saved address,
     # bypass list and automatic detection. Re-enable if the change did not help.
     if(![EvgeniumWindowsNetwork]::UsesManualProxy($server) -or [EvgeniumWindowsNetwork]::ProxyFlags() -ne $flags -or [EvgeniumWindowsNetwork]::ProxyServer() -cne $server){return 'Параметры прокси изменились во время проверки. Повторите восстановление.'}
     $newFlags=($flags -bor 1) -band (-bnot 2)
+    $path=Join-Path $script:Data 'proxy-restore.json'
+    Save-PrivateJSON $path @{flags=$flags;server=$server}
     $success=$false
     try {
         [EvgeniumWindowsNetwork]::SetManualProxy($newFlags,$server)
         $verified=Test-EvgWindowsPath $false
         $success=$verified.estonia -and $verified.discord
     } finally {
-        if(!$success -and [EvgeniumWindowsNetwork]::ProxyFlags() -eq $newFlags -and [EvgeniumWindowsNetwork]::ProxyServer() -ceq $server){[EvgeniumWindowsNetwork]::SetManualProxy($flags,$server)}
+        if(!$success){Restore-EvgProxy}
     }
     if(!$success){return 'После отключения прокси проверка Windows не прошла. Изменение отменено.'}
-    return 'Недоступный локальный прокси выключен. Windows подтвердила эстонский IP и доступ к Discord. Прокси можно снова включить в параметрах Windows.'
+    return 'Недоступный локальный прокси выключен. Windows подтвердила эстонский IP и доступ к Discord. При отключении VPN прежний прокси будет включён снова.'
 }

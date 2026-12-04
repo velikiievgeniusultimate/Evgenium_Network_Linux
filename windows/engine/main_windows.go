@@ -116,31 +116,10 @@ func confirmedExit(port int, timeout time.Duration) bool {
 	return confirmedExpectedExit(port, "38.180.164.67", timeout)
 }
 func confirmedExpectedExit(port int, expected string, timeout time.Duration) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	client := socksClient(port, timeout)
 	defer client.CloseIdleConnections()
-	for _, address := range []string{"https://api.ipify.org", "https://www.cloudflare.com/cdn-cgi/trace"} {
-		req, _ := http.NewRequestWithContext(ctx, "GET", address, nil)
-		r, e := client.Do(req)
-		if e != nil {
-			continue
-		}
-		b, e := io.ReadAll(io.LimitReader(r.Body, 2048))
-		r.Body.Close()
-		if e != nil || r.StatusCode != 200 {
-			continue
-		}
-		if strings.TrimSpace(string(b)) == expected {
-			return true
-		}
-		for _, line := range strings.Split(string(b), "\n") {
-			if line == "ip="+expected {
-				return true
-			}
-		}
-	}
-	return false
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return checkExit(client, [2]string{"https://api.ipify.org", "https://www.cloudflare.com/cdn-cgi/trace"}, expected, timeout)
 }
 func healthy(id string) bool { return confirmedExit(routePort(id), 7*time.Second) }
 func probe(t Transport) Rank {

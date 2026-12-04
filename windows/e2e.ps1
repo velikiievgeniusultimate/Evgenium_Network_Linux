@@ -136,8 +136,17 @@ try{
   if(([EvgeniumWindowsNetwork]::ProxyFlags() -band 2) -or [EvgeniumWindowsNetwork]::ProxyServer() -cne $deadProxy){throw 'Manual proxy state or saved address incorrect'}
   $afterRepair=Test-EvgWindowsPath $false
   if(!$afterRepair.estonia -or !$afterRepair.discord){throw 'Ordinary Windows traffic failed after recovery'}
+  $restorePath=Join-Path $script:Data 'proxy-restore.json'
+  if(!(Test-Path -LiteralPath $restorePath)){throw 'Missing reversible proxy state'}
+  $null=Disconnect-Vpn
+  if(!([EvgeniumWindowsNetwork]::ProxyFlags() -band 2) -or [EvgeniumWindowsNetwork]::ProxyServer() -cne $deadProxy -or (Test-Path -LiteralPath $restorePath)){throw 'Disconnect failed to restore original proxy'}
+  $null=Connect-Vpn
+  Wait-Connected
+  if(([EvgeniumWindowsNetwork]::ProxyFlags() -band 2) -or !(Test-Path -LiteralPath $restorePath)){throw 'Reconnect did not automatically recover orphaned proxy'}
+  $null=Disconnect-Vpn
   Note 'Dead Windows proxy reproduced; registration handshake, packaged Repair, ordinary Estonia exit and Discord API PASS.'
  }finally{$listener.Stop();[EvgeniumWindowsNetwork]::SetManualProxy($savedFlags,$savedServer)}
+ $null=Connect-Vpn;Wait-Connected;Assert-Estonia
 
  # Loopback must work for browsers, launchers and Codex without a public bypass.
  $listener=New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback,0);$listener.Start();$local=New-Object Net.Sockets.TcpClient
@@ -345,6 +354,7 @@ public static class EvgConsentTest {
  Note 'Disconnect restored ordinary egress PASS.'
 }catch{
  Note ('FAIL: '+$_.Exception.Message)
+ $cause=$_.Exception;while($cause){$code=if($cause -is [Net.WebException]){$cause.Status}elseif($cause -is [Net.Sockets.SocketException]){$cause.SocketErrorCode}else{''};Note ($cause.GetType().Name+' '+$code);$cause=$cause.InnerException}
  $s=Read-EngineStatus;Note ($s | ConvertTo-Json -Depth 6 -Compress)
  # Core log has no credentials/configuration. Keep only bounded recent engine errors.
  $path=Join-Path $script:EngineData 'engine.log';if(Test-Path $path){Get-Content $path -Tail 35 -Encoding UTF8 | ForEach-Object {Note $_}}

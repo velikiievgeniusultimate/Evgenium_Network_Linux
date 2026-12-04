@@ -5,7 +5,7 @@
     switch ($Command.ToLowerInvariant()) {
         'gui' { Show-Gui }
         'widget' { Show-Gui -WidgetOnly }
-        'on' { Connect-Vpn }
+        'on' { $script:OperationMessage=Connect-Vpn; $script:OperationMessage }
         'repair' { $script:OperationMessage=Connect-Vpn -Repair; $script:OperationMessage }
         'off' { Disconnect-Vpn }
         'apply-policy' { if (Invoke-Elevated 'apply-policy') {return}; if (Tunnel-Running) {Write-EngineConfig; $null=Invoke-Engine 'reload'} }
