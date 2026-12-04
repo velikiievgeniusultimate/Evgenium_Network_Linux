@@ -211,6 +211,14 @@ func (b *packetBridge) getCarrier(id string) (*carrier, error) {
 	}
 	b.peers[id] = c
 	go b.responses(id, c)
+	if c.tcp != nil {
+		// The lifetime of a SOCKS UDP association is the control TCP connection.
+		// An idle UDP socket alone does not report that its relay was destroyed.
+		go func() {
+			_, _ = io.Copy(io.Discard, c.tcp)
+			b.drop(id, c)
+		}()
+	}
 	return c, nil
 }
 func (b *packetBridge) receive() {

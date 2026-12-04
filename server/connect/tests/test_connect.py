@@ -301,6 +301,8 @@ class WindowsReportTests(EnrollmentPortalTests):
             'settings': dict(mapped_disks=1, smb_checked=1, smb_reachable=0, lan_subnets=1,
                              smb_running=True, proxy=False, proxy_pac=False, defender_cfa=-1),
         })
+        report['checks']['engine'] = dict(outcome='local_refused', phase='upload', recovery='core_exited',
+                                         services_route='ru-xhttp', restarts=2, last_exit_code=3221225477)
         report['checks']['transfers'].append(dict(route='ru-wg', direction='upload', bytes=262144,
                                                 elapsed_ms=10000, mbps=0, ok=False, error='timeout'))
         report['checks']['services'].append(dict(service='telegram_web', ok=True, http_status=200, elapsed_ms=250))
@@ -308,6 +310,7 @@ class WindowsReportTests(EnrollmentPortalTests):
         file = Path(self.tmp.name) / 'reports' / ('windows-' + 'd'*32 + '.json')
         stored = json.loads(file.read_text())['report']
         self.assertEqual(stored['network_status'], 'timeout')
+        self.assertEqual(stored['checks']['engine'], report['checks']['engine'])
         self.assertEqual(stored['local']['settings']['defender_cfa'], -1)
         self.assertEqual(stored['local']['shell_desktop']['status'], 'timeout')
         report['local']['temp']['path'] = r'C:\Private\Documents'

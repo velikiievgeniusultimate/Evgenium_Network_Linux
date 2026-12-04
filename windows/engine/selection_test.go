@@ -3,6 +3,7 @@ package main
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestSavedOrderHasNoFailureBudget(t *testing.T) {
@@ -61,5 +62,23 @@ func TestReloadedHostAddressesDoNotLookLikeANetworkChange(t *testing.T) {
 	changed := []string{"192.168.1.10/24", "10.20.0.8/16"}
 	if reflect.DeepEqual(canonicalLAN(fromSettings), canonicalLAN(changed)) {
 		t.Fatal("real network change hidden")
+	}
+}
+
+func TestCarrierRecoveryPreservesAdapterUntilRoutesExhausted(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		mode     string
+		attempts int
+		previous time.Time
+		rebuild  bool
+	}{
+		{"auto", 1, time.Time{}, false}, {"auto", 2, time.Time{}, false}, {"auto", 3, time.Time{}, true},
+		{"ru-xhttp", 1, time.Time{}, false}, {"ru-xhttp", 2, time.Time{}, true},
+		{"auto", 4, now.Add(-15 * time.Second), false}, {"auto", 4, now.Add(-2 * time.Minute), true},
+	} {
+		if got := rebuildAfterCarriers(tc.mode, 3, tc.attempts, tc.previous, now); got != tc.rebuild {
+			t.Fatalf("unexpected recovery decision for %+v", tc)
+		}
 	}
 }
