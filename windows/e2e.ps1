@@ -56,8 +56,16 @@ $beforeRoutes=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | ForEach-Object {"$
 try{
  $null=Set-Token $env:EVG_WINDOWS_E2E_TOKEN ('Windows CI '+$env:GITHUB_RUN_ID)
  # Exercise the actual packaged port client against HSVDS before changing routes.
- $localPort=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
- $localPort.Start()
+ # A port assigned for TCP can be reserved by Hyper-V for UDP. Reserve
+ # both loopback endpoints before asking the relay to publish either one.
+ for($attempt=0;$attempt -lt 12;$attempt++){
+  $localUdp=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
+  $localPort=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,$localUdp.Client.LocalEndPoint.Port)
+  try{$localPort.Start();break}catch{
+   $localUdp.Dispose();$localPort.Stop()
+   if($attempt -eq 11){throw}
+  }
+ }
  $share=[EvgeniumPort]::new()
  $external=[Net.Sockets.TcpClient]::new()
  try {
@@ -74,7 +82,6 @@ try{
    $stream=$peer.GetStream();$stream.ReadTimeout=5000
    foreach($byte in $probe){if($stream.ReadByte() -ne $byte){throw 'Public port data mismatch'}}
   }finally{$peer.Dispose()}
-  $localUdp=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,$localPort.LocalEndpoint.Port))
   $guestUdp=[Net.Sockets.UdpClient]::new()
   try {
    $guestUdp.Connect($public[0],[int]$public[1])
@@ -86,9 +93,9 @@ try{
    $null=$localUdp.Send($packet.Buffer,$packet.Buffer.Length,$packet.RemoteEndPoint)
    $reply=$guestUdp.ReceiveAsync()
    if(!$reply.Wait(8000) -or [Convert]::ToBase64String($reply.Result.Buffer) -ne [Convert]::ToBase64String($probe)){throw 'Public UDP reply mismatch'}
-  }finally{$guestUdp.Dispose();$localUdp.Dispose()}
+  }finally{$guestUdp.Dispose()}
   Note 'Public HSVDS port: external TCP and bidirectional UDP payloads reached Windows loopback PASS.'
- }finally{$external.Dispose();$share.Dispose();$localPort.Stop()}
+ }finally{$localUdp.Dispose();$external.Dispose();$share.Dispose();$localPort.Stop()}
  Remove-Item Env:EVG_WINDOWS_E2E_TOKEN
  # This SYSTEM task survives the runner losing its control channel.
  $action=New-ScheduledTaskAction -Execute $engine -Argument 'uninstall-all'
