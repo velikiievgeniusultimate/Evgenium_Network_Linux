@@ -84,7 +84,10 @@ class CleanupTest(unittest.TestCase):
         subprocess.run(['sc.exe','create','zapret','binPath=',f'"{self.exe}"'],check=True,capture_output=True)
         try:
             self.assertTrue(z.service_change('zapret',found))
-            self.assertIsNone(z.service_image('zapret')[0])
+            # SCM keeps the registry key until its last observer releases
+            # the service. A second deletion must report gone or pending.
+            rc=subprocess.run(['sc.exe','delete','zapret'],capture_output=True).returncode
+            self.assertIn(rc,(1060,1072))
         finally:subprocess.run(['sc.exe','delete','zapret'],capture_output=True)
 
 

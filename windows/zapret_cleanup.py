@@ -352,10 +352,11 @@ def main():
     if not dialog(status+'\n'+details+'\n\nУдалить найденные компоненты и их пользовательские списки? Подтверждение также остановит запущенный Zapret.',True):
         return 2
     issues=[]
+    zapret_removed=True
     if 'zapret' in services:
-        try:
-            if not service_change('zapret',found):issues.append('Служба zapret изменилась.')
-        except OSError:issues.append('Не удалось удалить службу zapret.')
+        try:zapret_removed=service_change('zapret',found)
+        except OSError:zapret_removed=False
+        if not zapret_removed:issues.append('Не удалось удалить службу zapret.')
     for pid,path in processes.items():
         try:stop_process(pid,path,found.files[path])
         except OSError:issues.append(str(path))
@@ -378,7 +379,7 @@ def main():
     # Keep identification files for an installation that still has a locked
     # driver/service, so a second pass after reboot can finish the same job.
     blocked = {root for root in found.roots if any(root in path.parents for path in keep)}
-    if 'zapret' in services and service_image('zapret')[0] == services['zapret']:
+    if not zapret_removed:
         blocked.update(root for root in found.roots if root in services['zapret'].parents)
     removed=0
     for path,digest in found.files.items():

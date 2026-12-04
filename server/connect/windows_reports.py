@@ -60,8 +60,10 @@ def clean_local(checks):
         elif key == 'discord':
             flags = ('installed', 'running', 'hosts_override', 'winws_running')
             endpoints = ('dns', 'api', 'cdn', 'gateway')
-            only(check, flags + endpoints)
+            rules = ('direct_app_rule', 'russia_app_rule')
+            only(check, flags + endpoints + rules)
             cleaned[key] = {name: boolean(check[name]) for name in flags}
+            cleaned[key].update({name: boolean(check[name]) for name in rules if name in check})
             for name in endpoints:
                 cleaned[key][name] = choice(check[name], {'ok', 'unexpected', 'timeout', 'tls', 'http', 'unreachable'})
         elif key in FOLDER_PROBES:

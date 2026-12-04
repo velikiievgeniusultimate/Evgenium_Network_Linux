@@ -247,15 +247,37 @@ function Test-EvgDiscordGateway {
         return ($message.op -eq 10 -and $message.d.heartbeat_interval -gt 0)
     }finally{$socket.Dispose();$deadline.Dispose()}
 }
+function Test-EvgDiscordRule($Rules,$Paths,$Names) {
+    foreach($rule in $Rules){
+        $value=([string]$rule).Replace('/','\')
+        if($value -in $Names){return $true}
+        foreach($path in $Paths){
+            if($path -ieq $value -or ($value.EndsWith('\') -and $path.StartsWith($value,[StringComparison]::OrdinalIgnoreCase))){return $true}
+        }
+    }
+    return $false
+}
 function Get-EvgDiscordCheck {
     $installed=$false
-    foreach($name in 'Discord','DiscordPTB','DiscordCanary','DiscordDevelopment'){
+    $names=@('Discord','DiscordPTB','DiscordCanary','DiscordDevelopment')
+    $processes=@(Get-Process $names -ErrorAction SilentlyContinue)
+    $paths=@($processes | ForEach-Object {$_.Path} | Where-Object {$_})
+    foreach($name in $names){
+        $paths+=@(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA ($name+'\app-*\'+$name+'.exe')) -File -ErrorAction SilentlyContinue | ForEach-Object FullName)
         if(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA ($name+'\Update.exe'))){$installed=$true}
     }
     $hosts=Join-Path ([Environment]::SystemDirectory) 'drivers\etc\hosts'
     $overrides=[bool](Select-String -LiteralPath $hosts -Pattern '^\s*[^#\s]+\s+[^#]*\b(discord\.com|discordapp\.com|discord\.gg)\b' -Quiet -ErrorAction SilentlyContinue)
+    $direct=$false;$russia=$false
+    if(Get-Command Read-Policy -ErrorAction SilentlyContinue){
+        $policy=Read-Policy
+        $exeNames=@($names | ForEach-Object {$_+'.exe'})
+        $direct=Test-EvgDiscordRule $policy.applications $paths $exeNames
+        $russia=Test-EvgDiscordRule $policy.russia_applications $paths $exeNames
+    }
     return @{
-        installed=$installed;running=[bool](Get-Process Discord,DiscordPTB,DiscordCanary,DiscordDevelopment -ErrorAction SilentlyContinue)
+        installed=$installed -or $paths.Count -gt 0;running=$processes.Count -gt 0
+        direct_app_rule=$direct;russia_app_rule=$russia
         hosts_override=$overrides;winws_running=[bool](Get-Process winws,winws2 -ErrorAction SilentlyContinue)
         dns=Get-EvgDiscordStatus {
             foreach($hostname in 'discord.com','cdn.discordapp.com','gateway.discord.gg'){

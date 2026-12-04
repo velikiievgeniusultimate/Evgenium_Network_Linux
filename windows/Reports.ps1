@@ -112,6 +112,8 @@ function Invoke-DesktopReport($Window) {
     if($discord.PSObject.Properties['gateway']){
         $failed=@('dns','api','cdn','gateway' | Where-Object {$discord.$_ -ne 'ok'})
         if($failed.Count){$summary+=' Discord: сбой '+($failed -join ', ')+'.'}else{$summary+=' Discord: DNS, API, CDN и WebSocket доступны.'}
+        if($discord.russia_app_rule){$summary+=' Для приложения задан российский маршрут.'}
+        elseif($discord.direct_app_rule){$summary+=' Для приложения включён обход VPN.'}
     }else{$summary+=' Проверка Discord не завершилась.'}
     $Window.FinishReportProgress($summary)
     return $report
