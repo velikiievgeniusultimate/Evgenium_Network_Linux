@@ -149,7 +149,9 @@ func serviceProbes(port int) []ServiceProbe {
 		start := time.Now()
 		client := socksClient(port, 6*time.Second)
 		req, _ := http.NewRequest("GET", target[1], nil)
-		req.Header.Set("Range", "bytes=0-1023")
+		if target[0] != "discord_api" {
+			req.Header.Set("Range", "bytes=0-1023")
+		}
 		response, e := client.Do(req)
 		r := ServiceProbe{Service: target[0], Millis: time.Since(start).Milliseconds()}
 		if e == nil {
@@ -159,7 +161,7 @@ func serviceProbes(port int) []ServiceProbe {
 			switch target[0] {
 			case "discord_api":
 				var gateway struct{ URL string }
-				r.OK = err == nil && r.HTTP == http.StatusOK && json.Unmarshal(body, &gateway) == nil && strings.TrimSuffix(gateway.URL, "/") == "wss://gateway.discord.gg"
+				r.OK = err == nil && (r.HTTP == http.StatusOK || r.HTTP == http.StatusPartialContent) && json.Unmarshal(body, &gateway) == nil && strings.TrimSuffix(gateway.URL, "/") == "wss://gateway.discord.gg"
 			case "discord_cdn":
 				r.OK = err == nil && (r.HTTP == http.StatusOK || r.HTTP == http.StatusPartialContent) && bytes.HasPrefix(body, []byte("\x89PNG\r\n\x1a\n"))
 			}

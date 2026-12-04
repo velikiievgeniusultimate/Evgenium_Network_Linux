@@ -13,6 +13,7 @@ $p=Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NOREST
 [Reflection.Assembly]::LoadFile((Join-Path $output ('Evgenium-Windows-'+$version+'-x64/Evgenium.exe'))) | Out-Null
 . (Join-Path $PSScriptRoot 'Evgenium.ps1') -Command selftest -ExecutableDirectory $app
 . (Join-Path $PSScriptRoot 'Policy.ps1')
+. (Join-Path $PSScriptRoot 'NetworkRecovery.ps1')
 . (Join-Path $PSScriptRoot 'SupportChecks.ps1')
 . (Join-Path $PSScriptRoot 'Reports.ps1')
 if(!(Is-Admin)){throw 'Administrator required for disposable E2E'}
@@ -112,6 +113,46 @@ try{
  if(!$discordOk){throw 'Discord API/DNS failed after bounded retries'}
  $null=Resolve-DnsName github.com -ErrorAction Stop
  Note 'Packaged EXE: full-device Estonia exit, DNS, HTTPS and Discord API PASS.'
+ # Reproduce an abandoned loopback proxy on the disposable user's real WinINet.
+ $savedFlags=[EvgeniumWindowsNetwork]::ProxyFlags()
+ $savedServer=[EvgeniumWindowsNetwork]::ProxyServer()
+ $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+ $listener.Start();$deadProxy='127.0.0.1:'+$listener.LocalEndpoint.Port
+ try{
+  if([EvgeniumWindowsNetwork]::RefusedLocalProxy($deadProxy)){throw 'Live proxy classified as abandoned'}
+  $listener.Stop()
+  [EvgeniumWindowsNetwork]::SetManualProxy(3,$deadProxy)
+  if(![EvgeniumWindowsNetwork]::UsesManualProxy($deadProxy)){throw 'WinINet did not apply fixture'}
+  $proxyFlags=[EvgeniumWindowsNetwork]::ProxyFlags()
+  $managed=[EvgeniumWindowsNetwork]::ProxyIsManaged()
+  $refused=[EvgeniumWindowsNetwork]::RefusedLocalProxy($deadProxy)
+  Note ("Disposable proxy fixture: flags=$proxyFlags managed=$managed refused=$refused")
+  if($managed -or !$refused -or !$((Get-EvgRefusedProxy))){throw 'Disposable Windows proxy fixture does not match an abandoned manual endpoint'}
+  $broken=Test-EvgWindowsPath $false
+  if($broken.estonia -or $broken.discord){throw 'Expected proxied Windows requests to fail'}
+  $session=[Microsoft.PowerShell.Commands.WebRequestSession]::new()
+  $null=Get-EvgSessionCsrf $session
+  if(!$session.Proxy){throw 'Expected registration/report handshake to recover from failed proxy'}
+  $replyId=[guid]::NewGuid().ToString('N')
+  $p=Start-Process $exe -ArgumentList '--command','repair','--expected-sid',$script:Sid,'--result-id',$replyId -PassThru
+  if(!$p.WaitForExit(115000)){$p.Kill();throw 'Packaged repair timed out'}
+  $reply=Get-Content -LiteralPath (Join-Path $script:Data ('operation-'+$replyId+'.json')) -Raw -Encoding UTF8 | ConvertFrom-Json
+  if($p.ExitCode -or !$reply.ok -or $reply.message -notlike 'Недоступный локальный прокси выключен*'){throw ('Packaged repair failed: '+$reply.message)}
+  if(([EvgeniumWindowsNetwork]::ProxyFlags() -band 2) -or [EvgeniumWindowsNetwork]::ProxyServer() -cne $deadProxy){throw 'Manual proxy state or saved address incorrect'}
+  $afterRepair=Test-EvgWindowsPath $false
+  if(!$afterRepair.estonia -or !$afterRepair.discord){throw 'Ordinary Windows traffic failed after recovery'}
+  $restorePath=Join-Path $script:Data 'proxy-restore.json'
+  if(!(Test-Path -LiteralPath $restorePath)){throw 'Missing reversible proxy state'}
+  $null=Disconnect-Vpn
+  if(!([EvgeniumWindowsNetwork]::ProxyFlags() -band 2) -or [EvgeniumWindowsNetwork]::ProxyServer() -cne $deadProxy -or (Test-Path -LiteralPath $restorePath)){throw 'Disconnect failed to restore original proxy'}
+  $null=Connect-Vpn
+  Wait-Connected
+  if(([EvgeniumWindowsNetwork]::ProxyFlags() -band 2) -or !(Test-Path -LiteralPath $restorePath)){throw 'Reconnect did not automatically recover orphaned proxy'}
+  $null=Disconnect-Vpn
+  Note 'Dead Windows proxy reproduced; registration handshake, packaged Repair, ordinary Estonia exit and Discord API PASS.'
+ }finally{$listener.Stop();[EvgeniumWindowsNetwork]::SetManualProxy($savedFlags,$savedServer)}
+ $null=Connect-Vpn;Wait-Connected;Assert-Estonia
+
  # Loopback must work for browsers, launchers and Codex without a public bypass.
  $listener=New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback,0);$listener.Start();$local=New-Object Net.Sockets.TcpClient
  try{$local.Connect('127.0.0.1',$listener.LocalEndpoint.Port);$accepted=$listener.AcceptTcpClient();$accepted.Close()}finally{$local.Close();$listener.Stop()}
@@ -318,6 +359,7 @@ public static class EvgConsentTest {
  Note 'Disconnect restored ordinary egress PASS.'
 }catch{
  Note ('FAIL: '+$_.Exception.Message)
+ $cause=$_.Exception;while($cause){$code=if($cause -is [Net.WebException]){$cause.Status}elseif($cause -is [Net.Sockets.SocketException]){$cause.SocketErrorCode}else{''};Note ($cause.GetType().Name+' '+$code);$cause=$cause.InnerException}
  $s=Read-EngineStatus;Note ($s | ConvertTo-Json -Depth 6 -Compress)
  # Core log has no credentials/configuration. Keep only bounded recent engine errors.
  $path=Join-Path $script:EngineData 'engine.log';if(Test-Path $path){Get-Content $path -Tail 35 -Encoding UTF8 | ForEach-Object {Note $_}}

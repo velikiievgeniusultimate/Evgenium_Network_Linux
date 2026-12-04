@@ -280,11 +280,9 @@ function Get-EvgDiscordCheck {
         direct_app_rule=$direct;russia_app_rule=$russia
         hosts_override=$overrides;winws_running=[bool](Get-Process winws,winws2 -ErrorAction SilentlyContinue)
         dns=Get-EvgDiscordStatus {
-            foreach($hostname in 'discord.com','cdn.discordapp.com','gateway.discord.gg'){
-                $lookup=[Net.Dns]::GetHostAddressesAsync($hostname)
-                if(!$lookup.Wait(1500)){throw [TimeoutException]::new()}
-                if(!$lookup.Result.Length){return $false}
-            }
+            $lookups=@('discord.com','cdn.discordapp.com','gateway.discord.gg' | ForEach-Object {[Net.Dns]::GetHostAddressesAsync($_)})
+            if(![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$lookups,5000)){throw [TimeoutException]::new()}
+            foreach($lookup in $lookups){if(!$lookup.Result.Length){return $false}}
             return $true
         }
         api=Get-EvgDiscordStatus {Test-EvgDiscordEndpoint 'https://discord.com/api/v10/gateway' $false}

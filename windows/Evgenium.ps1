@@ -2,7 +2,8 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $global:EvgeniumExitCode = 0
-$script:Version = '0.2.8'
+$script:Version = '0.2.9'
+$script:OperationMessage = ''
 $global:EvgeniumInstallerStarted = $false
 $script:Api = 'https://connect.velikiievgenius.com'
 $script:Manifest = 'https://raw.githubusercontent.com/velikiievgeniusultimate/Evgenium_Network_Linux/main/releases/windows/stable.json'
@@ -119,6 +120,7 @@ function Invoke-Elevated([string]$Action) {
             Assert-NoReparse $reply
             $result=Get-Content -LiteralPath $reply -Raw -Encoding UTF8 | ConvertFrom-Json
             if (!$result.ok) { throw $result.message }
+            $script:OperationMessage=[string]$result.message
         } elseif ($process.ExitCode -ne 0) { throw 'Операция не выполнена. Подтвердите UAC своей учётной записью Windows и повторите попытку.' }
         if ($process.ExitCode -ne 0) { throw 'Операция не завершена. Повторите попытку.' }
     } finally { if (Test-Path -LiteralPath $reply) { Remove-Item -LiteralPath $reply -Force } }
@@ -141,16 +143,17 @@ function Enroll($State) {
     if (!(Check-Key $public)) { throw 'Не удалось создать ключ устройства.' }
     $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
     try {
-        $csrf = Invoke-RestMethod -UseBasicParsing -Uri ($script:Api + '/api/session') -WebSession $session -TimeoutSec 15
-        if ($csrf.csrf -notmatch '^[A-Za-z0-9_-]{20,128}$') { throw 'Неверный ответ сервера.' }
+        $csrf = Get-EvgSessionCsrf $session
         $body = @{token=(Unseal $State.token);device=$State.device;name=$State.name;public_key=$public} | ConvertTo-Json -Compress
-        $reply = Invoke-RestMethod -UseBasicParsing -Method Post -Uri ($script:Api + '/api/enroll') -WebSession $session -Headers @{'X-CSRF-Token'=$csrf.csrf} -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 25
+        $reply=Invoke-EvgApiJson $session '/api/enroll' 25 $csrf ([Text.Encoding]::UTF8.GetBytes($body))
         if (!$reply.ok) { throw 'Отказ регистрации.' }
         Validate-Profile $reply.profile
         $State.profile=$reply.profile; $State.name=$reply.profile.device_name; Save-State $State
     } catch {
         $status = 0
-        if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+        $errorInfo=$_.Exception
+        while($errorInfo -and $errorInfo -isnot [Net.WebException]){$errorInfo=$errorInfo.InnerException}
+        if($errorInfo -and $errorInfo.Response){$status=[int]$errorInfo.Response.StatusCode; $errorInfo.Response.Dispose()}
         if ($status -eq 401) { throw 'Токен недействителен или доступ отозван. Проверьте токен.' }
         if ($status -eq 429) { throw 'Слишком много попыток. Подождите несколько минут.' }
         throw 'Сервер регистрации недоступен или отклонил запрос. Проверьте обычный интернет и токен; повторите подключение.'
@@ -203,7 +206,7 @@ function Write-EngineConfig([switch]$Repair) {
 }
 function Connect-Vpn([switch]$Repair) {
     $operation=if ($Repair) {'repair'} else {'on'}
-    if (Invoke-Elevated $operation) { return }
+    if (Invoke-Elevated $operation) { return $script:OperationMessage }
     Protect-Directory $script:Data
     $state=Read-State
     if (!$state.token) { throw 'Сначала введите токен клиента.' }
@@ -212,10 +215,19 @@ function Connect-Vpn([switch]$Repair) {
     if (!$state.profile -or !$state.private_key) { $null=Enroll $state }
     Write-EngineConfig -Repair:$Repair
     $null=Invoke-Engine ('install '+$script:Sid)
-    for ($i=0;$i -lt 80;$i++) {
+    $attempts=if($Repair){240}else{80}
+    for ($i=0;$i -lt $attempts;$i++) {
         $status=Read-EngineStatus
-        if ($status.state -eq 'connected' -and $status.config_revision -eq $script:ConfigRevision -and $status.updated -ge [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-15) { return $status.message }
-        if ($status.state -eq 'error') { throw $status.message }
+        if ($status.state -eq 'connected' -and $status.config_revision -eq $script:ConfigRevision -and $status.updated -ge [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-15) {
+            if($Repair){
+                Repair-EvgAdapterDns
+                return (Repair-EvgWindowsPath)
+            }
+            try {$abandoned=Get-EvgRefusedProxy} catch {$abandoned=$null}
+            if($abandoned){return (Repair-EvgWindowsPath)}
+            return $status.message
+        }
+        if ($status.state -eq 'error' -and $status.config_revision -eq $script:ConfigRevision) { throw $status.message }
         if ($Command -eq 'gui' -or $Command -eq 'widget') { [EvgeniumDesktop]::PumpEvents() }
         Start-Sleep -Milliseconds 250
     }
@@ -224,6 +236,7 @@ function Connect-Vpn([switch]$Repair) {
 function Disconnect-Vpn {
     if (Invoke-Elevated 'off') { return }
     $null=Invoke-Engine 'remove'
+    Restore-EvgProxy
     if (Test-Path -LiteralPath $script:EngineData) {
         $old=Read-EngineStatus
         foreach($name in @('engine.json','core.json','control.key')){$path=Join-Path $script:EngineData $name;if(Test-Path -LiteralPath $path){Assert-NoReparse $path;Remove-Item -LiteralPath $path -Force}}
@@ -261,6 +274,7 @@ function Assert-SafeTree([string]$Path) {
 function Uninstall-App {
     if (Invoke-Elevated 'uninstall') {return}
     $null=Invoke-Engine 'uninstall-all'
+    Restore-EvgProxy
     $profiles=Get-CimInstance Win32_UserProfile | Where-Object {!$_.Special -and $_.SID -match '^S-1-5-21-' -and $_.LocalPath}
     foreach($profile in $profiles){
         $root=Join-Path $profile.LocalPath 'AppData\Local\EvgeniumNetwork'

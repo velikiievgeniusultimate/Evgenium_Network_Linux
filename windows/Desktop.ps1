@@ -22,8 +22,8 @@ function Show-Gui([switch]$WidgetOnly) {
         $window.SetBusy($true);[EvgeniumDesktop]::PumpEvents()
         try {
             switch ($action) {
-                'toggle' {if ((Tunnel-Running) -or (Read-EngineStatus).protected) {$null=Disconnect-Vpn}else{$null=Connect-Vpn}}
-                'repair' {$null=Connect-Vpn -Repair}
+                'toggle' {$window.LastRecovery='';if ((Tunnel-Running) -or (Read-EngineStatus).protected) {$null=Disconnect-Vpn}else{$window.LastRecovery=[string](Connect-Vpn)}}
+                'repair' {$window.LastRecovery='';$window.LastRecovery=[string](Connect-Vpn -Repair)}
                 'public-open' {$state=Read-State;if(!$state.token){throw 'Сначала подтвердите токен во вкладке VPN.'};$window.PublicPort.Open((Unseal $state.token),$state.device,$request.port,$request.protocol)}
                 'public-close' {$window.PublicPort.Dispose()}
                 'token-save' {$window.PublicPort.Dispose();Set-Token $request.token ''; $window.SavedToken()}
@@ -60,6 +60,7 @@ function Show-Gui([switch]$WidgetOnly) {
     }.GetNewClosure())
     # The retired floating widget is intentionally not recreated on upgrade.
     if($WidgetOnly){$window.StartInTray()}
+    if(!(Get-Service -Name $script:EngineService -ErrorAction SilentlyContinue)){Restore-EvgProxy}
     $application=New-Object Windows.Application;$application.ShutdownMode='OnMainWindowClose'
     try {
         Snapshot-Desktop $window
