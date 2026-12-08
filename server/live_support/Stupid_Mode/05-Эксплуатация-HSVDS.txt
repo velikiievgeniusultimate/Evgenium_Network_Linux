@@ -35,3 +35,9 @@ SSH владельца ведёт на HSVDS. Там доступны катал
 
 Обновление компонентов
 Версию Upterm и SHA-256 архивов задаёт src/live_support.py. Верифицированные клиентские архивы доступны в /opt/evgenium-connect/static/live-support/v0.41.1/. Демон лежит в /opt/evgenium-live/uptermd. Для замены подготовьте отдельную версию, проверьте совместимость на стенде и закрытие текущего сеанса. Старый архив сохраняйте, пока клиенты продолжают его запрашивать. Бинарники доступны с HSVDS, секретов в них нет.
+
+
+Происхождение проверенных бинарников
+Официальная версия Upterm для Windows x64, Linux x64 и ARM64 — v0.41.1:
+https://github.com/owenthereal/upterm/releases/tag/v0.41.1
+Для Linux на RISC-V 64 бит используется тот же исходный код коммита 58bbe0ad1ce687910a476a8dc98cecb57996e192. Исполняемый файл собран Go 1.27.2 с CGO_ENABLED=0, GOOS=linux, GOARCH=riscv64, -trimpath и -ldflags "-s -w". Проверка на StarFive показала архитектуру riscv64 и Upterm version 0.41.1. SHA-256 архива upterm_linux_riscv64.tar.gz — bb67b364ea67e1156bea86bbc07cd92acf224536be4339b2826d1f878d26ec84.

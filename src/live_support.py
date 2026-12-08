@@ -146,6 +146,29 @@ def install_tool(folder, system):
     return folder/name
 
 
+# Upterm uses a per-session daemon even for foreground hosts. A pipe held
+# exclusively by the window owner also closes on SIGKILL / TerminateProcess.
+# The cleanup child has no network role and only stops this temporary session.
+CLEANUP = r"""
+import os, shutil, subprocess, sys, time
+sys.stdin.buffer.read()
+tool, name, directory = sys.argv[1:]
+for attempt in range(10):
+    try:
+        exitcode = subprocess.run([tool, 'session', 'stop', name], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4).returncode
+        if exitcode == 0: break
+    except (OSError, subprocess.TimeoutExpired): pass
+    time.sleep(.2)
+for attempt in range(10):
+    try:
+        shutil.rmtree(directory)
+        break
+    except FileNotFoundError: break
+    except OSError: time.sleep(.2)
+"""
+
+
 def run_owned(token, device):
     system = 'windows' if os.name == 'nt' else 'linux'
     if (system == 'windows' and ctypes.windll.shell32.IsUserAnAdmin()) or (system == 'linux' and os.geteuid() == 0):
@@ -176,7 +199,7 @@ def run_owned(token, device):
         portal = Portal()
         case = portal.post('open',dict(token=token,device=device,platform=system,key=pub,consent=True))
         auth = {k: case[k] for k in ('id','secret')}
-        proc = connection = None
+        proc = connection = cleanup = None
         try:
             slot = int(case['slot'])
             if slot not in range(4) or not re.fullmatch('[a-f0-9]{16}',case['id']): raise ValueError('Некорректная заявка.')
@@ -200,11 +223,22 @@ def run_owned(token, device):
             connection = WindowConnection()
             env.pop('NO_PROXY',None)
             env.pop('no_proxy',None)
+            if system == 'windows':
+                shared = [os.path.join(os.environ['SystemRoot'],'System32','WindowsPowerShell','v1.0','powershell.exe')]
+            else:
+                # The relay keeps private XDG state; the shared shell needs the real desktop bus and user services.
+                shared = ['/usr/bin/env']
+                xdg = [k for k in env if k.startswith('XDG_') and env[k].startswith(str(folder)+'/')]
+                for k in xdg:
+                    shared.extend(['-u',k])
+                shared.extend(k+'='+os.environ[k] for k in xdg if k in os.environ)
+                shared.append(os.environ.get('SHELL','/bin/sh'))
             args = [str(tool),'host','--proxy',connection.url,'--name',name,'--server',f'wss://{HOST}/api/live/ws/{case["wire"]}',
                     '--authorized-keys',str(allowed),'--known-hosts',str(known),'--private-key',str(key),
-                    '--no-sftp','--no-forwarding','--no-exec','--accept','--join-timeout','10m','--',
-                    (os.path.join(os.environ['SystemRoot'],'System32','WindowsPowerShell','v1.0','powershell.exe')
-                     if system=='windows' else os.environ.get('SHELL','/bin/sh'))]
+                    '--no-sftp','--no-forwarding','--no-exec','--accept','--join-timeout','10m','--',*shared]
+            cleanup = subprocess.Popen([sys.executable,'-I','-c',CLEANUP,str(tool),name,str(folder)],
+                env=env,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                start_new_session=system=='linux',creationflags=subprocess.CREATE_NO_WINDOW if system=='windows' else 0)
             proc = subprocess.Popen(args,env=env)
             end = time.monotonic()+min(1800,case['ttl'])
             acknowledged = time.monotonic()
@@ -230,11 +264,10 @@ def run_owned(token, device):
         finally:
             if connection:
                 connection.disconnect()
-            if proc:
-                try:
-                    subprocess.run([str(tool),'session','stop',name],env=env,stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=4)
-                except (OSError,subprocess.TimeoutExpired): pass
+            if cleanup:
+                cleanup.stdin.close()
+                try: cleanup.wait(timeout=10)
+                except subprocess.TimeoutExpired: pass
             if proc and proc.poll() is None:
                 proc.terminate()
                 try: proc.wait(timeout=3)
