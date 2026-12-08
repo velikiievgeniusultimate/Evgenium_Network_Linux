@@ -212,6 +212,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             payload = self._read_json()
             if self.path == "/api/action":
                 action = payload.get("action")
+                if action == "live-support":
+                    command = ["/usr/bin/sudo","-n","/usr/local/sbin/vpnctl","internal-live-support"]
+                    for name, flag in (("x-terminal-emulator","-e"),("konsole","-e"),("gnome-terminal","--"),("xfce4-terminal","-x"),("xterm","-e")):
+                        executable = shutil.which(name)
+                        if executable:
+                            subprocess.Popen([executable,flag,*command],start_new_session=True)
+                            self._json({"ok": True, "output": ""})
+                            return
+                    raise RuntimeError("Откройте терминал и выполните vpn live-support.")
                 if action in ("public-open","public-close"):
                     if action == "public-open":
                         self.server.public_port.open(payload.get("port"),payload.get("protocol"))

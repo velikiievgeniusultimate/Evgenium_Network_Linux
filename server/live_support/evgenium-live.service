@@ -1,0 +1,26 @@
+[Unit]
+Description=Evgenium attended support tickets
+After=network.target
+
+[Service]
+User=evg-live
+Group=evg-portal
+RuntimeDirectory=evgenium-live
+RuntimeDirectoryMode=0750
+UMask=0077
+WorkingDirectory=/run/evgenium-live
+ExecStart=/usr/bin/python3 -B /opt/evgenium-live/broker.py
+Restart=on-failure
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=256M
+TasksMax=120
+
+[Install]
+WantedBy=multi-user.target

@@ -37,6 +37,7 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 Source: "{#PackageDir}\port-runtime\*"; DestDir: "{app}\port-runtime"; Flags: ignoreversion recursesubdirs
+Source: "{#PackageDir}\live_support.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\public_port.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\zapret_cleanup.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\flowseal-catalog.json"; DestDir: "{app}"; Flags: ignoreversion

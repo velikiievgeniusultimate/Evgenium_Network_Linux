@@ -272,4 +272,9 @@ def create_app(config=None, issuer_call=None):
             json.dump(document, output, ensure_ascii=False, separators=(',', ':'))
         return jsonify(ok=True, report_id=clean['report_id'])
 
+    try:
+        from live_api import register
+    except ModuleNotFoundError:
+        from server.connect.live_api import register
+    register(app, issuer_call, lambda body: rpc('/run/evgenium-live/control.sock', body), limited)
     return app

@@ -21,7 +21,7 @@ function Install-Version([string]$Path,[string]$Version,[switch]$Launch){
  $link=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
  if($link.TargetPath -ne (Join-Path $app 'Evgenium.exe') -or $link.IconLocation -notmatch 'Evgenium.exe,0$'){throw 'Desktop shortcut lacks application icon'}
  if(Test-Path (Join-Path $app 'EvgeniumCLI.exe')){throw 'Public CLI installed'}
- foreach($file in @('Evgenium.exe','Evgenium.exe.config','EvgeniumEngine.exe','xray.exe','wintun.dll','unins000.exe')){if(!(Test-Path (Join-Path $app $file))){throw ('Missing '+$file)}}
+ foreach($file in @('live_support.py','Evgenium.exe','Evgenium.exe.config','EvgeniumEngine.exe','xray.exe','wintun.dll','unins000.exe')){if(!(Test-Path (Join-Path $app $file))){throw ('Missing '+$file)}}
 }
 $setup=Join-Path $Output ('Evgenium-Windows-'+$version+'-x64-Setup.exe');Install-Version $setup $version;Install-Version $setup $version
 $v=[version]$version;$newer=('{0}.{1}.{2}' -f $v.Major,$v.Minor,($v.Build+1))

@@ -1,7 +1,7 @@
 name: Windows client
 on:
   push:
-    paths: ['windows/**', '.github/workflows/windows.yml', '.github/scripts/publish-windows.sh', 'server/connect/windows_reports.py']
+    paths: ['windows/**', '.github/workflows/windows.yml', '.github/scripts/publish-windows.sh', 'server/connect/windows_reports.py', 'src/live_support.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -42,6 +42,9 @@ jobs:
         run: |
           python .\windows\test_zapret_cleanup.py
           if ($LASTEXITCODE) {throw "Cleanup regression tests failed"}
+      - name: Verify packaged live support identity with Windows DPAPI
+        shell: powershell
+        run: .\windows\live-support-test.ps1 -Output "$env:RUNNER_TEMP\evgenium-windows"
       - name: Test real non-administrator ACL and settings
         shell: powershell
         run: |

@@ -25,6 +25,13 @@ function Show-Gui([switch]$WidgetOnly) {
                 'toggle' {$window.LastRecovery='';if ((Tunnel-Running) -or (Read-EngineStatus).protected) {$null=Disconnect-Vpn}else{$window.LastRecovery=[string](Connect-Vpn)}}
                 'repair' {$window.LastRecovery='';$window.LastRecovery=[string](Connect-Vpn -Repair)}
                 'public-open' {$state=Read-State;if(!$state.token){throw 'Сначала подтвердите токен во вкладке VPN.'};$window.PublicPort.Open((Unseal $state.token),$state.device,$request.port,$request.protocol)}
+                'live-support' {
+                    $saved=Read-State
+                    if(!$saved.token){throw 'Сначала подтвердите токен VPN.'}
+                    $scriptFile=Join-Path $ExecutableDirectory 'live_support.py'
+                    $python=Join-Path $ExecutableDirectory 'port-runtime\python.exe'
+                    Start-Process -FilePath $python -ArgumentList ('-I "'+$scriptFile+'"')
+                }
                 'public-close' {$window.PublicPort.Dispose()}
                 'token-save' {$window.PublicPort.Dispose();Set-Token $request.token ''; $window.SavedToken()}
                 'rename' {Rename-Device $request.name; $window.SavedName()}
