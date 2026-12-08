@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -761,6 +764,20 @@ func run() error {
 		return errors.New("internal_engine")
 	}
 	switch args[0] {
+	case "support-keygen":
+		pub, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return err
+		}
+		der, err := x509.MarshalPKCS8PrivateKey(private)
+		if err != nil {
+			return err
+		}
+		wire := append([]byte("\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"), pub...)
+		return json.NewEncoder(os.Stdout).Encode(map[string]string{
+			"public":  "ssh-ed25519 " + base64.StdEncoding.EncodeToString(wire),
+			"private": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		})
 	case "keygen":
 		k, e := ecdh.X25519().GenerateKey(rand.Reader)
 		if e != nil {

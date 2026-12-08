@@ -453,6 +453,12 @@ public class HomeActivity extends Activity {
       }
     });
     title(c, "ПОМОЧЬ УЛУЧШИТЬ VPN", 12).setTextColor(MUTED);
+    button(c, "Открыть живую заявку", () -> {
+      if (!enrolled()) { toast("Сначала подтвердите токен VPN"); return; }
+      if (liveSupport != null) liveSupport.dismiss();
+      liveSupport = new LiveSupport(this);
+      liveSupport.open();
+    });
     runDiagnostic = button(c, "Полная диагностика", () -> {
       if (Engine.working() || DiagnosticReports.sending)
         return;
@@ -1321,8 +1327,10 @@ public class HomeActivity extends Activity {
     ui.removeCallbacks(refresh);
     ui.post(refresh);
   }
+  private LiveSupport liveSupport;
   @Override
   protected void onPause() {
+    if (liveSupport != null) { liveSupport.dismiss(); liveSupport = null; }
     ui.removeCallbacks(refresh);
     super.onPause();
   }

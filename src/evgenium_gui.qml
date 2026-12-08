@@ -622,6 +622,7 @@ ctx.restore()
                                 }
                             }
                         }
+                        FlatButton { label: "Открыть живую заявку"; enabledButton: root.tokenSaved && !root.busy; onClicked: root.action({action:"live-support"}) }
                         FlatButton { label: "Отчёт для поддержки"; enabledButton: !root.busy && !root.state.connecting; onClicked: root.action({action:"report-preview"},function(reply){
                             var report=JSON.parse(reply.output);root.reportId=report.report_id;root.reportText=JSON.stringify(report,null,2);reportConsent.checked=false;supportDialog.open()
                         }) }

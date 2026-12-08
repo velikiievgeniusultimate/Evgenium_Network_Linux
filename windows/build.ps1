@@ -49,6 +49,7 @@ if(!(Test-Path $pythonZip)){Invoke-WebRequest -UseBasicParsing 'https://www.pyth
 if((Get-FileHash $pythonZip).Hash.ToLowerInvariant() -ne '90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159'){throw 'Invalid port runtime hash'}
 $runtime=Join-Path $package 'port-runtime'
 Expand-Archive $pythonZip $runtime -Force
+Copy-Item (Join-Path $root '../src/live_support.py') $package
 Copy-Item (Join-Path $root '../src/public_port.py') $package
 foreach($file in 'zapret_cleanup.py','flowseal-catalog.json'){Copy-Item (Join-Path $root $file) $package}
 & (Join-Path $runtime 'python.exe') -I -c 'import ssl, asyncio'

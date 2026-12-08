@@ -1,0 +1,44 @@
+Разбор заявки Windows
+
+Сначала спросите название программы, время последнего сбоя и конкретное действие. Слова «интернета нет» могут означать разные случаи: вообще ничего не открывается, открываются только старые вкладки, работает сайт Discord, но не голос, Telegram получает сообщения, но не отправляет файл. Начните с наблюдения, чтобы восстановление не уничтожило признаки ошибки.
+
+Исходное состояние в общей PowerShell
+    Get-Date -Format o
+    Get-Service EvgeniumNetworkEngine
+    Get-NetAdapter | Select-Object Name,Status,LinkSpeed
+    Get-NetIPInterface -AddressFamily IPv4 | Sort-Object InterfaceMetric | Select-Object InterfaceAlias,ConnectionState,NlMtu,InterfaceMetric
+    Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | Select-Object InterfaceAlias,NextHop,RouteMetric
+    Get-DnsClientServerAddress -AddressFamily IPv4 | Select-Object InterfaceAlias,ServerAddresses
+Вывод остаётся в общем терминале. Сетевые имена могут содержать личные данные; для обращения в стороннюю поддержку оставляйте только нужные строки.
+
+DNS, TCP и HTTPS проверяются отдельно
+    Resolve-DnsName connect.velikiievgenius.com
+    Test-NetConnection connect.velikiievgenius.com -Port 443
+    curl.exe --max-time 8 -sS -o NUL -w "%{http_code}" https://connect.velikiievgenius.com/
+DNS-ответ подтверждает разрешение имени. TcpTestSucceeded подтверждает установление TCP. Код HTTP подтверждает ответ веб-службы. Даже все три результата вместе относятся только к проверенному адресу. Если тестовый сайт работает, воспроизведите исходный симптом в соответствующем приложении.
+
+Discord
+    Resolve-DnsName gateway.discord.gg
+    Test-NetConnection gateway.discord.gg -Port 443
+    curl.exe --max-time 8 -sS -o NUL -w "%{http_code}" https://discord.com/api/v10/gateway
+Затем попросите пользователя повторить вход в голос. HTTPS к API, обмен сообщениями, загрузка вложения и голос — отдельные проверки. Сверьте результат полной диагностики Discord с моментом реального звонка. Если браузер и настольная программа ведут себя по-разному, проверьте исключения приложения, пользовательский прокси и время на ПК.
+
+Telegram
+    Test-NetConnection web.telegram.org -Port 443
+Сравните короткий текст, скачивание малого файла и отправку собственного тестового файла. Запишите размер и время, активный маршрут и тип сети. Производительность веб-страницы не измеряет скорость передачи нативного Telegram. При проблеме записи файла проверьте каталог загрузок по инструкции ниже.
+
+Photoshop, Telegram и ошибки сохранения
+В простой локальной временной папке можно создать ровно один тестовый файл под всеми текущими ограничениями пользователя:
+    $d = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('evg-check-'+[guid]::NewGuid()))
+    try { $p=Join-Path $d.FullName 'test.txt'; [IO.File]::WriteAllText($p,'test'); Get-Item -LiteralPath $p | Select-Object Length } finally { Remove-Item -LiteralPath $d.FullName -Recurse }
+Далее попросите пользователя выбрать затронутую папку в графическом приложении. Рабочий стол может быть перенесён в OneDrive, сетевой диск может быть доступен только в локальной сети. Проверяйте путь, свободное место и права именно этого пользователя. Чтение ACL:
+    Get-Acl -LiteralPath ([Environment]::GetFolderPath('Desktop')) | Select-Object Owner,AccessToString
+Не меняйте ACL всего профиля и не отключайте защиту Windows ради диагностики.
+
+Прокси и приложения
+    netsh winhttp show proxy
+    Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' | Select-Object ProxyEnable,AutoDetect
+WinHTTP и настройки пользователя могут отличаться. PAC-URL и строки прокси иногда содержат служебные адреса; публикуйте только необходимые данные. Утилита поиска Zapret и полная диагностика находятся в приложении. Действия по удалению ПО согласуйте с владельцем.
+
+Исправление и повторная проверка
+Зафиксируйте состояние, затем при согласии попробуйте один доступный маршрут или кнопку восстановления. Повторите тот же прикладной тест. Изменение метрик, перезапуск службы или разрыв VPN может прервать саму поддержку. Если связь пропала, клиент заново открывает окно после восстановления обычного интернета. Расскажите ему, какой шаг нужно сделать локально.
