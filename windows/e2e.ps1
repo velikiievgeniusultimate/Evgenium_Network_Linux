@@ -293,6 +293,7 @@ try{
  Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
  $existing=@(Get-ChildItem -LiteralPath $script:Data -Filter 'report-*.json' | ForEach-Object Name)
  $gui=Start-Process $exe -PassThru
+ $observer=$null
  function Find-EvgControl($Parent,[string]$Id){
   $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,$Id)
   $Parent.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
@@ -302,11 +303,48 @@ try{
   $root=[Windows.Automation.AutomationElement]::FromHandle($gui.MainWindowHandle)
   $button=Find-EvgControl $root 'supportReportButton'
   if(!$button){throw 'Diagnostic button missing from installed GUI'}
-  $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
   # WinForms MessageBox is a native top-level dialog, not a WPF button.
-  Add-Type -TypeDefinition @'
+  $references=@([Windows.Automation.AutomationElement].Assembly.Location,
+      [Windows.Automation.AutomationProperty].Assembly.Location, [Windows.Rect].Assembly.Location)
+  Add-Type -ReferencedAssemblies $references -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Automation;
+
+// A synchronous UIA tree read can wait behind a WPF dispatcher operation until
+// the final text is already visible. Subscribe before consent and keep evidence
+// from the actual status label or its progress bar while the real report runs.
+public sealed class EvgProgressObserver : IDisposable {
+ readonly AutomationElement root;
+ readonly ManualResetEventSlim observed = new ManualResetEventSlim();
+ readonly AutomationPropertyChangedEventHandler handler;
+ public EvgProgressObserver(AutomationElement window) {
+     root=window;
+     handler=OnChange;
+     var cache=new CacheRequest();
+     cache.Add(AutomationElement.AutomationIdProperty);
+     cache.Add(AutomationElement.NameProperty);
+     using(cache.Activate()) {
+         Automation.AddAutomationPropertyChangedEventHandler(root,TreeScope.Descendants,handler,
+             AutomationElement.NameProperty,RangeValuePattern.ValueProperty);
+     }
+ }
+ void OnChange(object sender,AutomationPropertyChangedEventArgs e) {
+     var control=sender as AutomationElement;
+     if(control==null) return;
+     try {
+         if(e.Property==AutomationElement.NameProperty && control.Cached.AutomationId=="supportReportStatus"
+             && Convert.ToString(e.NewValue).Contains(" · шаг ")) observed.Set();
+         if(e.Property==RangeValuePattern.ValueProperty && control.Cached.Name=="Ход полного анализа"
+             && e.NewValue is double && (double)e.NewValue>0) observed.Set();
+     } catch(ElementNotAvailableException) { }
+ }
+ public bool SawStep() { return observed.Wait(2000); }
+ public void Dispose() {
+     Automation.RemoveAutomationPropertyChangedEventHandler(root,handler);
+ }
+}
 public static class EvgConsentTest {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
@@ -321,6 +359,8 @@ public static class EvgConsentTest {
  }
 }
 '@
+  $observer=[EvgProgressObserver]::new($root)
+  $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
   $confirmed=$false
   for($i=0;$i -lt 40;$i++){
    $confirmed=[EvgConsentTest]::Confirm($gui.Id,'Полный анализ для разработчика')
@@ -336,11 +376,13 @@ public static class EvgConsentTest {
    if($status -like 'Отчёт доставлен*'){break}
    if($status -and $status -notlike '*шаг *'){throw ('GUI analysis stopped: '+$status)}
   }while($timer.Elapsed.TotalSeconds -lt 380)
-  if(!$sawProgress -or $status -notlike 'Отчёт доставлен*'){throw ('GUI diagnostic did not finish: '+$status)}
+  if($status -notlike 'Отчёт доставлен*'){throw ('GUI diagnostic did not finish: '+$status)}
+  if(!$sawProgress -and !$observer.SawStep()){throw 'The installed GUI never exposed report progress'}
   $new=@(Get-ChildItem -LiteralPath $script:Data -Filter 'report-*.json' | Where-Object {$_.Name -notin $existing})
   if($new.Count -ne 1){throw 'Expected one new report'}
   $report=Get-Content -LiteralPath $new[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
  }finally{
+  if($observer){$observer.Dispose()}
   $null=Start-Process $exe -ArgumentList '--command','close-gui' -Wait
   if(!$gui.WaitForExit(6000)){$gui.Kill()}
  }
