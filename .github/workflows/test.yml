@@ -86,10 +86,15 @@ jobs:
           jq -e --arg v "$version" --arg h "$digest" --arg url "$url" \
             '.channel == "stable" and .version == $v and .sha256 == $h and .url == $url' update/stable.json
           notes="$RUNNER_TEMP/linux-release.md"
-          awk '/^## / { if (++n == 2) exit; next } n == 1' CHANGELOG.md > "$notes"
+          title=$(awk -v prefix="## Linux $version" '
+            $0 == prefix || index($0, prefix " ") == 1 {print substr($0, 4); exit}
+          ' CHANGELOG.md)
+          test -n "$title"
+          awk -v heading="## $title" '
+            /^## / {if (selected) exit; selected = $0 == heading; next}
+            selected
+          ' CHANGELOG.md > "$notes"
           test -s "$notes"
-          title=$(sed -n '1s/^## //p' CHANGELOG.md)
-          [[ "$title" == "Linux $version" || "$title" == "Linux $version "* ]]
 
           existing=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f1)
           [[ -z "$existing" || "$existing" == "$GITHUB_SHA" ]]
