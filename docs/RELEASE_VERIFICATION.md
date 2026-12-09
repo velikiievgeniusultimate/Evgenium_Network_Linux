@@ -52,7 +52,7 @@ Executed `python3 tests/e2e/starfive_dual_path_harness.py --live --json` against
   - `evgenium-starfive-tunnel.service`: `active` -> `active`
   - `starfive-vpn-watchdog.timer`: `active` -> `active`
   - `vpn status --json`: `active: true`, `tunnel.path: "ru-udp"`, `tunnel.metrics.ok: true`, `policy.mode: "include"` (unchanged)
-  - `sudo -n nft -s list table inet firewall | sha256sum`: `46c0f4421d48b1ff5f9f4e5a6d5b64defc353d2cdf4c92ffc73807f463ec2ae4` (identical before & after)
+  - `sudo -n nft -s -t list table inet firewall | sha256sum`: `4cdaf9c556383776135e9c0b5376dbd4fdf668e5281152d5a1edf8871dde6c09` (identical before & after)
   - `leaked_test_netns`: `[]`
 - **Dual-Path Probes (`simultaneous_coexistence: true`, `ok: true`):**
   - `legacy_hsvds` (`195.209.211.163:24579`): `ok: true` (`rtt_ms: 31.92`, `netns_only_lo: true`)

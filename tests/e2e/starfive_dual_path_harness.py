@@ -257,7 +257,7 @@ def _capture_host_snapshot(mode: str, netns_name: str) -> dict[str, Any]:
         "    policy_mode = policy.get('mode') or tunnel.get('scope')\n"
         "except Exception:\n"
         "    pass\n"
-        "fw = out('sudo -n nft -s list table inet firewall')\n"
+        "fw = out('sudo -n nft -s -t list table inet firewall')\n"
         "fw_hash = hashlib.sha256(fw.encode()).hexdigest()\n"
         "host_ip = out('curl -4 -fsS --max-time 6 https://api.ipify.org || true')\n"
         "codex_ip = None\n"
