@@ -15,7 +15,14 @@ public static class EvgeniumHttp {
 
     private static void PumpWait(Task task, int timeoutMs, Action onTimeout, Action onWait) {
         Stopwatch watch = Stopwatch.StartNew();
-        while (!task.Wait(50)) {
+        while (!task.IsCompleted) {
+            try {
+                if (task.Wait(50)) {
+                    break;
+                }
+            } catch (AggregateException) {
+                break;
+            }
             if (onWait != null) {
                 onWait();
             }
@@ -26,6 +33,7 @@ public static class EvgeniumHttp {
                 throw new TimeoutException("Превышено время ожидания сетевой операции.");
             }
         }
+        task.GetAwaiter().GetResult();
     }
 
     private static string ReadStreamLimited(Stream stream, int maxBytes, int timeoutMs, Action onTimeout, Action onWait) {
@@ -114,12 +122,43 @@ public static class EvgeniumHttp {
     public static ApiReply RequestJson(string url, string method, string csrf, byte[] body, CookieContainer cookies, IWebProxy proxy, int timeoutMs, Action onWait) {
         HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
         request.AllowAutoRedirect = false;
+        request.KeepAlive = false;
         request.Timeout = timeoutMs;
         request.ReadWriteTimeout = timeoutMs;
         request.CookieContainer = cookies;
         request.Proxy = proxy;
         if (!string.IsNullOrEmpty(method)) {
             request.Method = method;
+        }
+        if (onWait == null) {
+            if (body != null) {
+                request.Method = "POST";
+                request.Headers["X-CSRF-Token"] = csrf ?? "";
+                request.ContentType = "application/json";
+                request.ContentLength = body.Length;
+                using (Stream reqStream = request.GetRequestStream()) {
+                    reqStream.Write(body, 0, body.Length);
+                }
+            }
+            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+            using (Stream stream = response.GetResponseStream()) {
+                byte[] buffer = new byte[16384];
+                int length = 0;
+                while (length < buffer.Length) {
+                    int n = stream.Read(buffer, length, buffer.Length - length);
+                    if (n == 0) {
+                        break;
+                    }
+                    length += n;
+                }
+                if (length == buffer.Length) {
+                    throw new InvalidOperationException("Слишком большой ответ сервера.");
+                }
+                return new ApiReply {
+                    StatusCode = (int)response.StatusCode,
+                    Body = Encoding.UTF8.GetString(buffer, 0, length)
+                };
+            }
         }
         if (body != null) {
             request.Method = "POST";
