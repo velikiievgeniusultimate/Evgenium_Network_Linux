@@ -169,12 +169,16 @@ print('NETNS_MTLS_OK')
     def test_selfcheck_legacy_validators_on_current_repo_manifests(self) -> None:
         win_m = json.loads((REPO_ROOT / "releases/windows/stable.json").read_text(encoding="utf-8"))
         validate_windows_0211_manifest(win_m)
+        self.assertGreaterEqual(compare_semver(win_m["version"], "0.3.2"), 0)
 
         and_m = json.loads((REPO_ROOT / "releases/android/beta.json").read_text(encoding="utf-8"))
-        # Against vc=22 (0.2.11-beta) it must pass and return 23; against vc=23 it must report up-to-date
-        self.assertEqual(validate_android_0211_manifest(and_m, installed_vc=22), 23)
+        expected_vc = int(and_m["version_code"])
+        self.assertGreaterEqual(expected_vc, 24)
+        # Against vc=22 (0.2.11-beta) or expected_vc-1 it must pass and return expected_vc; against expected_vc it must report up-to-date
+        self.assertEqual(validate_android_0211_manifest(and_m, installed_vc=22), expected_vc)
+        self.assertEqual(validate_android_0211_manifest(and_m, installed_vc=expected_vc - 1), expected_vc)
         with self.assertRaises(ManifestValidationError):
-            validate_android_0211_manifest(and_m, installed_vc=23)
+            validate_android_0211_manifest(and_m, installed_vc=expected_vc)
 
         der_sha = hashlib.sha256((REPO_ROOT / "android/release-certificate.der").read_bytes()).hexdigest()
         self.assertEqual(der_sha, ANDROID_RELEASE_SIGNER)
