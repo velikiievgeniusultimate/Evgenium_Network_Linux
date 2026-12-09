@@ -289,6 +289,11 @@ class QmlStateTests(unittest.TestCase):
                 return {'ok': True, 'billing': sample_grace}
             return {'ok': True, 'billing': sample_inf}
 
+        def fake_portal_billing_request(*args, **kwargs):
+            if mode_box['mode'] == 'unavailable':
+                raise OSError('portal unavailable')
+            raise AssertionError(f"Unexpected portal call in mode={mode_box['mode']!r}")
+
         class BridgeHandler(gui_bridge.Handler):
             def log_message(self, *args): pass
             def do_POST(self):
@@ -305,7 +310,8 @@ class QmlStateTests(unittest.TestCase):
                 patch.object(vpnctl.policy, 'PATH', Path(td) / 'policy.json'), \
                 patch.object(vpnctl.vpn_tunnel, 'command', return_value=subprocess.CompletedProcess([], 3, '', '')), \
                 patch.object(vpnctl, 'service_active', return_value=False), \
-                patch.object(vpnctl.vpn_tunnel, 'tls_request', side_effect=fake_tls_request):
+                patch.object(vpnctl.vpn_tunnel, 'tls_request', side_effect=fake_tls_request), \
+                patch.object(vpnctl.vpn_tunnel, '_portal_billing_request', side_effect=fake_portal_billing_request):
             vpnctl.vpn_tunnel.write(Path(td) / 'token', token)
 
             def real_run_vpn(args, secret_input=None):

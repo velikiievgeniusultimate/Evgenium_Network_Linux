@@ -196,6 +196,9 @@ private static boolean isPortalFallbackEligible(IOException e) {
   String msg = e.getMessage();
   return !"bootstrap_rejected".equals(msg) && !"HTTP_401".equals(msg) && !"HTTP_403".equals(msg);
 }
+private static boolean shouldClearBillingCacheOnError(IOException e) {
+  return e != null && ("bootstrap_rejected".equals(e.getMessage()) || "HTTP_401".equals(e.getMessage()));
+}
 private static HttpsURLConnection openPortalConnection(Context c, String path) throws IOException {
   URL url = new URL("https://" + PORTAL + path);
   HttpsURLConnection conn;
@@ -608,7 +611,9 @@ static Billing billing(
     response = transport.primary(c, body);
   } catch (IOException primaryError) {
     if (!isPortalFallbackEligible(primaryError)) {
-      clearBillingCacheIfMatching(c, identityBefore, deviceBefore);
+      if (shouldClearBillingCacheOnError(primaryError)) {
+        clearBillingCacheIfMatching(c, identityBefore, deviceBefore);
+      }
       throw primaryError;
     }
     android.util.Log.w("Evgenium", "billing_primary_failed_" + primaryError.getClass().getSimpleName());
@@ -616,7 +621,9 @@ static Billing billing(
       response = transport.portal(c, body);
     } catch (IOException portalError) {
       if (!isPortalFallbackEligible(portalError)) {
-        clearBillingCacheIfMatching(c, identityBefore, deviceBefore);
+        if (shouldClearBillingCacheOnError(portalError)) {
+          clearBillingCacheIfMatching(c, identityBefore, deviceBefore);
+        }
         throw portalError;
       }
       android.util.Log.w("Evgenium", "billing_refresh_failed_" + portalError.getClass().getSimpleName());
@@ -630,6 +637,11 @@ static Billing billing(
     return cachedBilling(c);
   }
   if (response == null || !response.optBoolean("ok")) {
+    if (response != null
+        && ("billing_disabled".equals(response.optString("error"))
+            || "access_disabled".equals(response.optString("error")))) {
+      throw new IOException("HTTP_403");
+    }
     clearBillingCacheIfMatching(c, identityBefore, deviceBefore);
     throw new IOException("billing_rejected");
   }

@@ -164,7 +164,11 @@ class WindowsBillingTests(unittest.TestCase):
         enroll_fn = _extract_ps_function(ps1, "Enroll")
         self.assertIn("Read-HttpErrorDetail $_.Exception", enroll_fn)
         self.assertIn("Save-BillingCache $State.device $replyBilling", enroll_fn)
-        self.assertIn("Save-BillingCache $State.device $detail.billing", enroll_fn)
+        self.assertIn(
+            "if ($detail.billing -and (Read-State).device -ceq $State.device) { Save-BillingCache $State.device $detail.billing }",
+            enroll_fn,
+            "Enroll must guard error billing cache write with (Read-State).device -ceq $State.device",
+        )
         self.assertIn("$status -eq 401", enroll_fn)
         self.assertIn("$status -eq 403", enroll_fn)
         for code in (
@@ -178,6 +182,19 @@ class WindowsBillingTests(unittest.TestCase):
             "request_rejected",
         ):
             self.assertIn(code, enroll_fn, f"Enroll missing 403 error distinction for {code}")
+            self.assertIn(code, get_fn, f"Get-BillingStatus missing 403 error distinction for {code}")
+
+        set_tok_fn = _extract_ps_function(ps1, "Set-Token")
+        self.assertIn("if ($tokenChanged) { $state=[pscustomobject]@{schema=1;device=([Guid]::NewGuid().ToString('N'));name=$Name;token='';private_key='';profile=$null} }", set_tok_fn)
+        self.assertIn("Enroll $state", set_tok_fn)
+        self.assertLess(
+            set_tok_fn.find("NewGuid"),
+            set_tok_fn.find("Enroll $state"),
+            "Set-Token must generate unsaved new device before Enroll so failed 403 billing_disabled does not overwrite existing billing cache",
+        )
+
+        rename_fn = _extract_ps_function(ps1, "Rename-Device")
+        self.assertIn("Enroll $state", rename_fn, "Rename-Device must delegate to Enroll for 403 error differentiation")
 
     def test_desktop_ps1_cache_only_snapshot_and_nonblocking_mta_refresh(self) -> None:
         dps1 = (WIN_DIR / "Desktop.ps1").read_text(encoding="utf-8-sig")
@@ -253,7 +270,9 @@ class WindowsBillingTests(unittest.TestCase):
         self.assertIn("Текущий месяц не оплачен", dcs)
         self.assertIn("Доступ к VPN отключён администратором", dcs)
         self.assertIn("Доступ приостановлен по тарифу", dcs)
-        self.assertIn("period expired", dcs)
+        self.assertNotIn("period expired", dcs)
+        self.assertIn("Льготный период оплаты завершился. Обратитесь к администратору для продления.", dcs)
+        self.assertIn("Текущий день неактивен в календаре тарифа. Обратитесь к администратору для продления.", dcs)
         self.assertIn("Тариф и календарь", dcs)
         self.assertIn(r"\u221E", dcs)
         self.assertIn("Обновить статус", dcs)

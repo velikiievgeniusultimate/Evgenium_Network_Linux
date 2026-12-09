@@ -37,6 +37,7 @@
   }
   const messages = {
     token_invalid: 'Токен не принят. Вставьте его целиком, начиная с EVN1-. Если ошибка остаётся, попросите владельца сети проверить ваш доступ.',
+    billing_disabled: 'Доступ к VPN приостановлен: подписка не оплачена или отключена администратором. Обратитесь к владельцу сети.',
     device_conflict: 'Такое устройство уже зарегистрировано с другим ключом. Перезагрузите страницу и создайте новый профиль.',
     invalid_request: 'Проверьте токен и имя устройства. Вставьте токен целиком, начиная с EVN1-.',
     too_many_attempts: 'Слишком много попыток. Повторите через 15 минут.',
@@ -92,7 +93,7 @@
       // A revoked device identifier is deliberately never reusable. Keep a key
       // only for transport failures; an authorization/conflict rejection must
       // allow the next attempt to create a genuinely new device.
-      if (error.code === 'token_invalid' || error.code === 'device_conflict') discard();
+      if (error.code === 'token_invalid' || error.code === 'billing_disabled' || error.code === 'device_conflict') discard();
       tell(messages[error.code] || 'Не удалось связаться с сервером. Проверьте интернет и повторите. Ключ сохранён только в памяти этой страницы.', true);
       token.readOnly = false; name.readOnly = false;
     } finally {

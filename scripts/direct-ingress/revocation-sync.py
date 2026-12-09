@@ -66,18 +66,15 @@ def sync():
         data = json.loads(Path('/var/lib/evgenium-enrollment/accounts.json').read_text())
         billing_disabled = set()
         billing_path = Path('/var/lib/evgenium-enrollment/billing.json')
-        if billing_path.exists():
-            try:
-                bdoc = json.loads(billing_path.read_text())
-            except (OSError, ValueError):
-                bdoc = None
-            if isinstance(bdoc, dict):
-                billing_mod = _load_billing()
-                if billing_mod is not None:
-                    billing_disabled = {
-                        aid for aid in data
-                        if not billing_mod.evaluate_account(bdoc, aid)['vpn_allowed']
-                    }
+        if billing_path.exists() or billing_path.is_symlink():
+            billing_mod = _load_billing()
+            if billing_mod is None:
+                raise RuntimeError('billing_module_unavailable')
+            bdoc = billing_mod.load_billing(billing_path)
+            billing_disabled = {
+                aid for aid in data
+                if not billing_mod.evaluate_account(bdoc, aid)['vpn_allowed']
+            }
         disabled = sorted({
             d['identity']
             for aid, a in data.items()

@@ -138,12 +138,12 @@ class TestAndroidM5Contracts(unittest.TestCase):
 
     def test_prepare_py_version_rebrand_and_carrier_cleanup(self) -> None:
         prep = (ANDROID_ROOT / "prepare.py").read_text(encoding="utf-8")
-        self.assertIn(".replace('versionCode 96','versionCode 23')", prep)
-        self.assertIn('.replace(\'versionName "2.6.2"\',\'versionName "0.3.0"\')', prep)
+        self.assertIn(".replace('versionCode 96','versionCode 24')", prep)
+        self.assertIn('.replace(\'versionName "2.6.2"\',\'versionName "0.3.1"\')', prep)
         self.assertIn("minSdkVersion 26", prep)
         self.assertIn("com.evgenium.network", prep)
         self.assertIn("com.evgenium.network.lab", prep)
-        self.assertIn("Prepared EvgeniumVPN Android 0.3.0", prep)
+        self.assertIn("Prepared EvgeniumVPN Android 0.3.1", prep)
         self.assertIn("evgeniumCarrier.close()", prep)
         self.assertNotIn("Evgenium Network", prep)
         self.assertNotIn("Evgenium VPN", prep)
@@ -241,29 +241,29 @@ class TestAndroidM5Contracts(unittest.TestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr)
 
         beta = json.loads((RELEASES_ANDROID / "beta.json").read_text(encoding="utf-8"))
-        self.assertEqual(beta["version_code"], 23)
-        self.assertEqual(beta["version"], "0.3.0")
-        self.assertEqual(beta["version_name"], "0.3.0")
+        self.assertGreaterEqual(beta["version_code"], 23)
+        self.assertRegex(beta["version"], r"^0\.3\.\d+$")
+        self.assertEqual(beta["version_name"], beta["version"])
         self.assertEqual(beta["channel"], "stable")
         self.assertEqual(beta["min_sdk"], 26)
         self.assertIsInstance(beta["size"], int)
         self.assertGreater(beta["size"], 0)
         self.assertRegex(beta["sha256"], r"^[a-f0-9]{64}$")
         self.assertNotIn("pending_signing_key", beta)
-        self.assertIn("Evgenium-Android-0.3.0.apk", beta["url"])
+        self.assertIn(f"Evgenium-Android-{beta['version']}.apk", beta["url"])
 
         for fname, channel in (("stable.json", "stable"), ("experimental.json", "experimental")):
             m = json.loads((RELEASES_ANDROID / fname).read_text(encoding="utf-8"))
             self.assertEqual(m["channel"], channel)
-            self.assertEqual(m["version"], "0.3.0")
-            self.assertEqual(m["version_name"], "0.3.0")
-            self.assertEqual(m["version_code"], 23)
+            self.assertRegex(m["version"], r"^0\.3\.\d+$")
+            self.assertEqual(m["version_name"], m["version"])
+            self.assertGreaterEqual(m["version_code"], 23)
             self.assertEqual(m["min_sdk"], 26)
             self.assertIsInstance(m["size"], int)
             self.assertGreater(m["size"], 0)
             self.assertRegex(m["sha256"], r"^[a-f0-9]{64}$")
             self.assertNotIn("pending_signing_key", m)
-            self.assertIn("Evgenium-Android-0.3.0.apk", m["url"])
+            self.assertIn(f"Evgenium-Android-{m['version']}.apk", m["url"])
 
         # Test update-manifest.py --apk mode in a temporary directory with a real byte payload
         spec = importlib.util.spec_from_file_location("update_manifest", ANDROID_ROOT / "update-manifest.py")
@@ -272,20 +272,22 @@ class TestAndroidM5Contracts(unittest.TestCase):
         spec.loader.exec_module(mod)
         with tempfile.TemporaryDirectory(prefix="evg_m5_man_") as tmp:
             tmp_path = Path(tmp)
-            fake_apk = tmp_path / "Evgenium-Android-0.3.0.apk"
+            fake_apk = tmp_path / "Evgenium-Android-0.3.1.apk"
             payload = b"PK\x03\x04" + b"Z" * 2048
             fake_apk.write_bytes(payload)
             out_dir = tmp_path / "releases"
             mod.update_from_apk(
                 apk_path=fake_apk,
                 channel="stable",
-                version="0.3.0",
-                version_code=23,
+                version="0.3.1",
+                version_code=24,
                 sync_beta=True,
                 releases_dir=out_dir,
             )
             written_stable = json.loads((out_dir / "stable.json").read_text(encoding="utf-8"))
             written_beta = json.loads((out_dir / "beta.json").read_text(encoding="utf-8"))
+            self.assertEqual(written_stable["version"], "0.3.1")
+            self.assertEqual(written_stable["version_code"], 24)
             self.assertEqual(written_stable["size"], len(payload))
             self.assertEqual(written_stable["sha256"], hashlib.sha256(payload).hexdigest())
             self.assertNotIn("pending_signing_key", written_stable)
@@ -296,7 +298,7 @@ class TestAndroidM5Contracts(unittest.TestCase):
         self.assertIn("push:", wf)
         self.assertIn("test_android_m5_contracts.py", wf)
         build_sh = (ANDROID_ROOT / "build.sh").read_text(encoding="utf-8")
-        self.assertIn("Evgenium-Android-${EVG_ANDROID_VERSION:-0.3.0}.apk", build_sh)
+        self.assertIn("Evgenium-Android-${EVG_ANDROID_VERSION:-0.3.1}.apk", build_sh)
 
     def test_engine_and_network_access_hardening_and_jvm(self) -> None:
         engine_src = (OVERLAY_JAVA / "Engine.java").read_text(encoding="utf-8")

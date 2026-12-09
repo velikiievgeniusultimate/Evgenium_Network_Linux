@@ -10,12 +10,12 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 class ReleaseTests(unittest.TestCase):
-    def test_both_channels_have_valid_identical_portable_payload(self):
+    def test_all_channels_have_valid_identical_portable_payload(self):
         version=(ROOT/'VERSION').read_text().strip()
         archive=ROOT/'dist'/f'vpn-manager-{version}.tar.gz'
         blob=archive.read_bytes()
         digest=hashlib.sha256(blob).hexdigest()
-        for channel in ('stable','testing'):
+        for channel in ('stable','experimental','testing'):
             manifest=json.loads((ROOT/'update'/f'{channel}.json').read_text())
             self.assertEqual(manifest['channel'],channel)
             self.assertEqual(manifest['version'],version)

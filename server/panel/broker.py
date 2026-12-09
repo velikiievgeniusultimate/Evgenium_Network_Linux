@@ -16,6 +16,7 @@ import socketserver
 import struct
 import sys
 import subprocess
+import threading
 import time
 import unicodedata
 from cryptography.fernet import Fernet
@@ -72,6 +73,7 @@ class Accounts:
         self.vault = Path(vault)
         self.vault.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.shaper = shaper or BandwidthShaper(limits_path=self.vault / 'limits.json')
+        self._op_lock = threading.RLock()
         key = self.vault / 'vault.key'
         try:
             fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -91,165 +93,173 @@ class Accounts:
 
     def issue(self, name):
         name, key = name_key(name)
-        with self.issuer.locked():
-            data = self.issuer.accounts()
-            if any(not a.get('deleted') and name_key(a['name'])[1] == key for a in data.values()):
-                raise ValueError('person_exists')
-            token = 'EVN1-' + secrets.token_urlsafe(32)
-            account_id = secrets.token_hex(12)
-            vault = self.tokens()
-            vault[account_id] = self.cipher.encrypt(token.encode()).decode()
-            # Save the encrypted secret first. A crash can leave only an unreferenced vault entry.
-            atomic_json(self.vault / 'tokens.json', vault)
-            data[account_id] = {
-                'name': name,
-                'token_hash': hashlib.sha256(token.encode()).hexdigest(),
-                'enabled': True,
-                'created': int(time.time()),
-                'devices': {},
-            }
-            atomic_json(self.issuer.ROOT / 'accounts.json', data)
-            return {'id': account_id}
+        with self._op_lock:
+            with self.issuer.locked():
+                data = self.issuer.accounts()
+                if any(not a.get('deleted') and name_key(a['name'])[1] == key for a in data.values()):
+                    raise ValueError('person_exists')
+                token = 'EVN1-' + secrets.token_urlsafe(32)
+                account_id = secrets.token_hex(12)
+                vault = self.tokens()
+                vault[account_id] = self.cipher.encrypt(token.encode()).decode()
+                # Save the encrypted secret first. A crash can leave only an unreferenced vault entry.
+                atomic_json(self.vault / 'tokens.json', vault)
+                data[account_id] = {
+                    'name': name,
+                    'token_hash': hashlib.sha256(token.encode()).hexdigest(),
+                    'enabled': True,
+                    'created': int(time.time()),
+                    'devices': {},
+                }
+                atomic_json(self.issuer.ROOT / 'accounts.json', data)
+                return {'id': account_id}
 
     def token(self, account_id, existing=None):
         if not isinstance(account_id, str) or not re.fullmatch('[a-f0-9]{24}', account_id):
             raise ValueError('invalid_account')
-        with self.issuer.locked():
-            account = self.issuer.accounts().get(account_id)
-            if not account or account.get('deleted') or account.get('delete_pending'):
-                raise ValueError('account_missing')
-            vault = self.tokens()
-            if existing is not None:
-                if not isinstance(existing, str) or not re.fullmatch(self.issuer.TOKEN_PATTERN, existing):
-                    raise ValueError('token_mismatch')
-                if not hmac.compare_digest(account['token_hash'], hashlib.sha256(existing.encode()).hexdigest()):
-                    raise ValueError('token_mismatch')
-                vault[account_id] = self.cipher.encrypt(existing.encode()).decode()
-                atomic_json(self.vault / 'tokens.json', vault)
-                return {'saved': True}
-            if account_id not in vault:
-                raise ValueError('legacy_token_unavailable')
-            token = self.cipher.decrypt(vault[account_id].encode()).decode()
-            if not hmac.compare_digest(account['token_hash'], hashlib.sha256(token.encode()).hexdigest()):
-                raise ValueError('token_changed_outside_panel')
-            return {'token': token}
+        with self._op_lock:
+            with self.issuer.locked():
+                account = self.issuer.accounts().get(account_id)
+                if not account or account.get('deleted') or account.get('delete_pending'):
+                    raise ValueError('account_missing')
+                vault = self.tokens()
+                if existing is not None:
+                    if not isinstance(existing, str) or not re.fullmatch(self.issuer.TOKEN_PATTERN, existing):
+                        raise ValueError('token_mismatch')
+                    if not hmac.compare_digest(account['token_hash'], hashlib.sha256(existing.encode()).hexdigest()):
+                        raise ValueError('token_mismatch')
+                    vault[account_id] = self.cipher.encrypt(existing.encode()).decode()
+                    atomic_json(self.vault / 'tokens.json', vault)
+                    return {'saved': True}
+                if account_id not in vault:
+                    raise ValueError('legacy_token_unavailable')
+                token = self.cipher.decrypt(vault[account_id].encode()).decode()
+                if not hmac.compare_digest(account['token_hash'], hashlib.sha256(token.encode()).hexdigest()):
+                    raise ValueError('token_changed_outside_panel')
+                return {'token': token}
 
     def rename(self, account_id, name, device=None):
         if not isinstance(account_id, str) or not re.fullmatch('[a-f0-9]{24}', account_id):
             raise ValueError('invalid_account')
-        with self.issuer.locked():
-            data = self.issuer.accounts()
-            account = data.get(account_id)
-            if not account or account.get('deleted') or account.get('delete_pending'):
-                raise ValueError('account_missing')
-            if device is None:
-                name, key = name_key(name)
-                if any(i != account_id and not a.get('deleted') and name_key(a['name'])[1] == key for i, a in data.items()):
-                    raise ValueError('person_exists')
-                account['name'] = name
-            else:
-                if not isinstance(device, str) or not re.fullmatch('[a-f0-9]{32}', device) or device not in account.get('devices', {}):
-                    raise ValueError('device_missing')
-                name = self.issuer.normalize_device_name(name)
-                self.issuer.ensure_device_names(account)[device]['name'] = name
-            atomic_json(self.issuer.ROOT / 'accounts.json', data)
-            return {'name': name}
+        with self._op_lock:
+            with self.issuer.locked():
+                data = self.issuer.accounts()
+                account = data.get(account_id)
+                if not account or account.get('deleted') or account.get('delete_pending'):
+                    raise ValueError('account_missing')
+                if device is None:
+                    name, key = name_key(name)
+                    if any(i != account_id and not a.get('deleted') and name_key(a['name'])[1] == key for i, a in data.items()):
+                        raise ValueError('person_exists')
+                    account['name'] = name
+                else:
+                    if not isinstance(device, str) or not re.fullmatch('[a-f0-9]{32}', device) or device not in account.get('devices', {}):
+                        raise ValueError('device_missing')
+                    name = self.issuer.normalize_device_name(name)
+                    self.issuer.ensure_device_names(account)[device]['name'] = name
+                atomic_json(self.issuer.ROOT / 'accounts.json', data)
+                return {'name': name}
 
     def delete(self, account_id):
         if not isinstance(account_id, str) or not re.fullmatch('[a-f0-9]{24}', account_id):
             raise ValueError('invalid_account')
-        try:
-            with socket.socket(socket.AF_UNIX) as client:
-                client.settimeout(90)
-                client.connect(str(self.issuer.SOCKET))
-                client.sendall(json.dumps({'operation': 'admin-delete-account', 'id': account_id}).encode() + b'\n')
-                with client.makefile('rb') as reader:
-                    raw = reader.readline(4097)
-            if len(raw) > 4096 or not raw.endswith(b'\n') or not json.loads(raw).get('ok'):
-                raise ValueError('delete_incomplete')
-        except (OSError, ValueError):
-            raise ValueError('delete_incomplete') from None
-        with self.issuer.locked():
-            data = self.issuer.accounts()
-            account = data.get(account_id)
-            if not account or not account.get('deleted'):
-                raise ValueError('delete_incomplete')
-            vault = self.tokens()
-            vault.pop(account_id, None)
-            atomic_json(self.vault / 'tokens.json', vault)
-            self.shaper.clear_limit(account_id)
+        with self._op_lock:
             try:
-                self.shaper.reconcile(self._shaper_accounts(data), connections().get('items', []))
-            except Exception:
-                pass
-        return {'deleted': True}
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(90)
+                    client.connect(str(self.issuer.SOCKET))
+                    client.sendall(json.dumps({'operation': 'admin-delete-account', 'id': account_id}).encode() + b'\n')
+                    with client.makefile('rb') as reader:
+                        raw = reader.readline(4097)
+                if len(raw) > 4096 or not raw.endswith(b'\n') or not json.loads(raw).get('ok'):
+                    raise ValueError('delete_incomplete')
+            except (OSError, ValueError):
+                raise ValueError('delete_incomplete') from None
+            with self.issuer.locked():
+                data = self.issuer.accounts()
+                account = data.get(account_id)
+                if not account or not account.get('deleted'):
+                    raise ValueError('delete_incomplete')
+                vault = self.tokens()
+                vault.pop(account_id, None)
+                atomic_json(self.vault / 'tokens.json', vault)
+                self.shaper.clear_limit(account_id)
+                try:
+                    self.shaper.reconcile(self._shaper_accounts(data), connections().get('items', []))
+                except Exception:
+                    pass
+            return {'deleted': True}
 
     def revoke_device(self, account_id, device):
         if not isinstance(account_id, str) or not re.fullmatch('[a-f0-9]{24}', account_id):
             raise ValueError('invalid_account')
         if not isinstance(device, str) or not re.fullmatch('[a-f0-9]{32}', device):
             raise ValueError('device_missing')
-        try:
-            with socket.socket(socket.AF_UNIX) as client:
-                client.settimeout(90)
-                client.connect(str(self.issuer.SOCKET))
-                client.sendall(json.dumps({'operation': 'admin-revoke-device', 'id': account_id, 'device': device}).encode() + b'\n')
-                with client.makefile('rb') as reader:
-                    raw = reader.readline(4097)
-            if len(raw) > 4096 or not raw.endswith(b'\n') or not json.loads(raw).get('ok'):
-                raise ValueError('revoke_incomplete')
-        except (OSError, ValueError):
-            raise ValueError('revoke_incomplete') from None
-        with self.issuer.locked():
-            data = self.issuer.accounts()
-            account = data.get(account_id, {})
-            record = account.get('devices', {}).get(device, {})
-            if not record.get('revoked') or record.get('revoke_pending'):
-                raise ValueError('revoke_incomplete')
-            self.shaper.clear_limit(account_id, device_id=device)
+        with self._op_lock:
             try:
-                self.shaper.reconcile(self._shaper_accounts(data), connections().get('items', []))
-            except Exception:
-                pass
-        return {'revoked': True}
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(90)
+                    client.connect(str(self.issuer.SOCKET))
+                    client.sendall(json.dumps({'operation': 'admin-revoke-device', 'id': account_id, 'device': device}).encode() + b'\n')
+                    with client.makefile('rb') as reader:
+                        raw = reader.readline(4097)
+                if len(raw) > 4096 or not raw.endswith(b'\n') or not json.loads(raw).get('ok'):
+                    raise ValueError('revoke_incomplete')
+            except (OSError, ValueError):
+                raise ValueError('revoke_incomplete') from None
+            with self.issuer.locked():
+                data = self.issuer.accounts()
+                account = data.get(account_id, {})
+                record = account.get('devices', {}).get(device, {})
+                if not record.get('revoked') or record.get('revoke_pending'):
+                    raise ValueError('revoke_incomplete')
+                self.shaper.clear_limit(account_id, device_id=device)
+                try:
+                    self.shaper.reconcile(self._shaper_accounts(data), connections().get('items', []))
+                except Exception:
+                    pass
+            return {'revoked': True}
 
     def get_limits(self):
-        return self.shaper.load_limits()
+        with self._op_lock:
+            return self.shaper.load_limits()
 
     def set_limit(self, account_id, download_mbps=None, upload_mbps=None, device=None, unlimited=False):
         if not isinstance(account_id, str) or not re.fullmatch('[a-f0-9]{24}', account_id):
             raise ValueError('invalid_account')
-        with self.issuer.locked():
-            data = self.issuer.accounts()
-            account = data.get(account_id)
-            if not account or account.get('deleted') or account.get('delete_pending'):
-                raise ValueError('account_missing')
-            if device is not None:
-                if not isinstance(device, str) or not re.fullmatch('[a-f0-9]{32}', device) or device not in account.get('devices', {}):
-                    raise ValueError('device_missing')
-                dev = account['devices'][device]
-                if dev.get('disabled') or dev.get('revoke_pending'):
-                    raise ValueError('device_missing')
-            limits = self.shaper.set_limit(
-                account_id,
-                download_mbps=download_mbps,
-                upload_mbps=upload_mbps,
-                device_id=device,
-                unlimited=bool(unlimited),
-            )
-            reconcile_status = self.shaper.reconcile(self._shaper_accounts(data), connections().get('items', []))
-            return {'limits': limits, 'shaper': reconcile_status}
+        with self._op_lock:
+            with self.issuer.locked():
+                data = self.issuer.accounts()
+                account = data.get(account_id)
+                if not account or account.get('deleted') or account.get('delete_pending'):
+                    raise ValueError('account_missing')
+                if device is not None:
+                    if not isinstance(device, str) or not re.fullmatch('[a-f0-9]{32}', device) or device not in account.get('devices', {}):
+                        raise ValueError('device_missing')
+                    dev = account['devices'][device]
+                    if dev.get('disabled') or dev.get('revoke_pending'):
+                        raise ValueError('device_missing')
+                limits = self.shaper.set_limit(
+                    account_id,
+                    download_mbps=download_mbps,
+                    upload_mbps=upload_mbps,
+                    device_id=device,
+                    unlimited=bool(unlimited),
+                )
+                reconcile_status = self.shaper.reconcile(self._shaper_accounts(data), connections().get('items', []))
+                return {'limits': limits, 'shaper': reconcile_status}
 
     def clear_limit(self, account_id, device=None):
         if not isinstance(account_id, str) or not re.fullmatch('[a-f0-9]{24}', account_id):
             raise ValueError('invalid_account')
-        with self.issuer.locked():
-            data = self.issuer.accounts()
-            if device is not None and (not isinstance(device, str) or not re.fullmatch('[a-f0-9]{32}', device)):
-                raise ValueError('device_missing')
-            limits = self.shaper.clear_limit(account_id, device_id=device)
-            reconcile_status = self.shaper.reconcile(self._shaper_accounts(data), connections().get('items', []))
-            return {'limits': limits, 'shaper': reconcile_status}
+        with self._op_lock:
+            with self.issuer.locked():
+                data = self.issuer.accounts()
+                if device is not None and (not isinstance(device, str) or not re.fullmatch('[a-f0-9]{32}', device)):
+                    raise ValueError('device_missing')
+                limits = self.shaper.clear_limit(account_id, device_id=device)
+                reconcile_status = self.shaper.reconcile(self._shaper_accounts(data), connections().get('items', []))
+                return {'limits': limits, 'shaper': reconcile_status}
 
     def billing_path(self):
         return self.issuer.ROOT / 'billing.json'
@@ -278,38 +288,40 @@ class Accounts:
         return account
 
     def _reconcile_access(self, account_id=None):
-        sock_path = getattr(self.issuer, 'SOCKET', None)
-        if sock_path and Path(sock_path).exists():
-            try:
-                with socket.socket(socket.AF_UNIX) as client:
-                    client.settimeout(30)
-                    client.connect(str(sock_path))
-                    client.sendall(json.dumps({'operation': 'admin-reconcile-access', 'id': account_id}).encode() + b'\n')
-                    with client.makefile('rb') as reader:
-                        raw = reader.readline(4097)
-                if len(raw) > 4096 or not raw.endswith(b'\n') or not json.loads(raw).get('ok'):
-                    raise ValueError('reconcile_failed')
-            except (OSError, ValueError):
-                raise ValueError('reconcile_failed') from None
-        with self.issuer.locked():
-            data = self.issuer.accounts()
-            bdoc = billing.load_billing(self.billing_path())
-            try:
-                self.shaper.reconcile(self._shaper_accounts(data, bdoc), connections().get('items', []))
-            except Exception:
-                pass
+        with self._op_lock:
+            sock_path = getattr(self.issuer, 'SOCKET', None)
+            if sock_path and Path(sock_path).exists():
+                try:
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(30)
+                        client.connect(str(sock_path))
+                        client.sendall(json.dumps({'operation': 'admin-reconcile-access', 'id': account_id}).encode() + b'\n')
+                        with client.makefile('rb') as reader:
+                            raw = reader.readline(4097)
+                    if len(raw) > 4096 or not raw.endswith(b'\n') or not json.loads(raw).get('ok'):
+                        raise ValueError('reconcile_failed')
+                except (OSError, ValueError):
+                    raise ValueError('reconcile_failed') from None
+            with self.issuer.locked():
+                data = self.issuer.accounts()
+                bdoc = billing.load_billing(self.billing_path())
+                try:
+                    self.shaper.reconcile(self._shaper_accounts(data, bdoc), connections().get('items', []))
+                except Exception:
+                    pass
 
     def _mutate_billing(self, account_id, fn, reconcile=True):
         self._validate_account_id(account_id)
-        with self.issuer.locked():
-            data = self.issuer.accounts()
-            self._require_active_account(data, account_id)
-            bdoc = billing.load_billing(self.billing_path())
-            state = fn(bdoc)
-            billing.save_billing(self.billing_path(), bdoc)
-        if reconcile:
-            self._reconcile_access(account_id)
-        return {'id': account_id, 'billing': state}
+        with self._op_lock:
+            with self.issuer.locked():
+                data = self.issuer.accounts()
+                self._require_active_account(data, account_id)
+                bdoc = billing.load_billing(self.billing_path())
+                state = fn(bdoc)
+                billing.save_billing(self.billing_path(), bdoc)
+            if reconcile:
+                self._reconcile_access(account_id)
+            return {'id': account_id, 'billing': state}
 
     def billing_access(self, account_id, enabled):
         return self._mutate_billing(account_id, lambda bdoc: billing.set_manual_access(bdoc, account_id, enabled), reconcile=True)
@@ -342,52 +354,54 @@ class Accounts:
 
     def billing_calendar_view(self, account_id, month_str=None):
         self._validate_account_id(account_id)
-        with self.issuer.locked():
-            data = self.issuer.accounts()
-            self._require_active_account(data, account_id)
-            bdoc = billing.load_billing(self.billing_path())
-            state = billing.evaluate_account(bdoc, account_id, month=month_str or None)
-        return {'id': account_id, 'billing': state}
+        with self._op_lock:
+            with self.issuer.locked():
+                data = self.issuer.accounts()
+                self._require_active_account(data, account_id)
+                bdoc = billing.load_billing(self.billing_path())
+                state = billing.evaluate_account(bdoc, account_id, month=month_str or None)
+            return {'id': account_id, 'billing': state}
 
     def listing(self):
-        with self.issuer.locked():
-            data = self.issuer.accounts()
-            vault = self.tokens()
-            bdoc = billing.load_billing(self.billing_path())
-            before = json.dumps(data, sort_keys=True)
-            for a in data.values():
-                self.issuer.ensure_device_names(a)
-            if json.dumps(data, sort_keys=True) != before:
-                atomic_json(self.issuer.ROOT / 'accounts.json', data)
-            return [
-                {
-                    'id': key,
-                    'name': a['name'],
-                    'enabled': bool(a.get('enabled')),
-                    'created': a.get('created'),
-                    'token_hint': a['token_hash'][:8],
-                    'token_available': key in vault,
-                    'delete_pending': bool(a.get('delete_pending')),
-                    'billing': billing.evaluate_account(bdoc, key),
-                    'devices': [
-                        {
-                            'id': device,
-                            'identity': d['identity'],
-                            'name': a['device_names'][device]['name'],
-                            'number': a['device_names'][device]['number'],
-                            'enrolled': d.get('enrolled'),
-                            'disabled': bool(d.get('disabled')),
-                            'type': d.get('type', 'ikev2'),
-                            'address': d.get('address'),
-                            'revoke_pending': bool(d.get('revoke_pending')),
-                            'enroll_pending': bool(d.get('enroll_pending')),
-                        }
-                        for device, d in a.get('devices', {}).items()
-                    ],
-                }
-                for key, a in data.items()
-                if not a.get('deleted')
-            ]
+        with self._op_lock:
+            with self.issuer.locked():
+                data = self.issuer.accounts()
+                vault = self.tokens()
+                bdoc = billing.load_billing(self.billing_path())
+                before = json.dumps(data, sort_keys=True)
+                for a in data.values():
+                    self.issuer.ensure_device_names(a)
+                if json.dumps(data, sort_keys=True) != before:
+                    atomic_json(self.issuer.ROOT / 'accounts.json', data)
+                return [
+                    {
+                        'id': key,
+                        'name': a['name'],
+                        'enabled': bool(a.get('enabled')),
+                        'created': a.get('created'),
+                        'token_hint': a['token_hash'][:8],
+                        'token_available': key in vault,
+                        'delete_pending': bool(a.get('delete_pending')),
+                        'billing': billing.evaluate_account(bdoc, key),
+                        'devices': [
+                            {
+                                'id': device,
+                                'identity': d['identity'],
+                                'name': a['device_names'][device]['name'],
+                                'number': a['device_names'][device]['number'],
+                                'enrolled': d.get('enrolled'),
+                                'disabled': bool(d.get('disabled')),
+                                'type': d.get('type', 'ikev2'),
+                                'address': d.get('address'),
+                                'revoke_pending': bool(d.get('revoke_pending')),
+                                'enroll_pending': bool(d.get('enroll_pending')),
+                            }
+                            for device, d in a.get('devices', {}).items()
+                        ],
+                    }
+                    for key, a in data.items()
+                    if not a.get('deleted')
+                ]
 
 
 def text(value):
@@ -514,19 +528,24 @@ class Handler(socketserver.StreamRequestHandler):
             accounts = self.server.accounts
             if op == 'snapshot':
                 conns = all_connections(accounts.issuer)
+                health_info = health()
                 ike_items = [s for s in conns.get('items', []) if s.get('type') != 'wireguard']
                 wg_items = [s for s in conns.get('items', []) if s.get('type') == 'wireguard']
-                with accounts.issuer.locked():
-                    acc_map = accounts.issuer.accounts()
-                    bdoc = billing.load_billing(accounts.billing_path())
-                result = {
-                    'accounts': accounts.listing(),
-                    'connections': conns,
-                    'health': health(),
-                    'limits': accounts.get_limits(),
-                    'shaper_policy': accounts.shaper.policy_summary(
+                with accounts._op_lock:
+                    with accounts.issuer.locked():
+                        acc_map = accounts.issuer.accounts()
+                        bdoc = billing.load_billing(accounts.billing_path())
+                    listed = accounts.listing()
+                    limits = accounts.get_limits()
+                    shaper_policy = accounts.shaper.policy_summary(
                         accounts._shaper_accounts(acc_map, bdoc), ike_items, wg_sessions=wg_items,
-                    ),
+                    )
+                result = {
+                    'accounts': listed,
+                    'connections': conns,
+                    'health': health_info,
+                    'limits': limits,
+                    'shaper_policy': shaper_policy,
                 }
             elif op == 'issue':
                 result = accounts.issue(data.get('name'))
@@ -573,6 +592,8 @@ class Handler(socketserver.StreamRequestHandler):
             else:
                 raise ValueError('operation_not_allowed')
             response = {'ok': True, 'data': result}
+        except billing.BillingCorruptError:
+            response = {'ok': False, 'error': 'billing_corrupt'}
         except ValueError as error:
             allowed = {
                 'revoke_incomplete', 'invalid_name', 'invalid_device_name', 'device_missing',
@@ -580,12 +601,17 @@ class Handler(socketserver.StreamRequestHandler):
                 'token_mismatch', 'legacy_token_unavailable', 'token_changed_outside_panel',
                 'operation_not_allowed', 'request_size', 'invalid_speed_limit',
                 'invalid_date', 'invalid_tariff', 'invalid_days', 'invalid_month',
-                'billing_not_standard', 'reconcile_failed',
+                'billing_not_standard', 'reconcile_failed', 'billing_corrupt',
             }
             response = {'ok': False, 'error': str(error) if str(error) in allowed else 'invalid_request'}
         except Exception:
             response = {'ok': False, 'error': 'broker_unavailable'}
         self.wfile.write(json.dumps(response, separators=(',', ':')).encode() + b'\n')
+
+
+class ThreadingBrokerServer(socketserver.ThreadingUnixStreamServer):
+    request_queue_size = 32
+    daemon_threads = True
 
 
 def main():
@@ -601,7 +627,7 @@ def main():
     path.parent.mkdir(mode=0o750, exist_ok=True)
     os.chown(path.parent, 0, user.pw_gid)
     path.unlink(missing_ok=True)
-    with socketserver.UnixStreamServer(str(path), Handler) as server:
+    with ThreadingBrokerServer(str(path), Handler) as server:
         server.allowed_uid = user.pw_uid
         server.accounts = Accounts(load_issuer(args.issuer), args.vault)
         os.chown(path, 0, user.pw_gid)

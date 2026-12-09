@@ -2,10 +2,10 @@ name: EvgeniumTunnel prototype
 on:
   push:
     branches: [main]
-    paths: ['transport/evgenium-tunnel/**', 'transport/evgenium-tunnel-rs/**', '.github/workflows/evgenium-tunnel.yml']
+    paths: ['transport/evgenium-tunnel/**', 'transport/evgenium-tunnel-rs/**', 'transport/evgenium-link-rs/**', '.github/workflows/evgenium-tunnel.yml']
   pull_request:
     branches: [main]
-    paths: ['transport/evgenium-tunnel/**', 'transport/evgenium-tunnel-rs/**', '.github/workflows/evgenium-tunnel.yml']
+    paths: ['transport/evgenium-tunnel/**', 'transport/evgenium-tunnel-rs/**', 'transport/evgenium-link-rs/**', '.github/workflows/evgenium-tunnel.yml']
 permissions:
   contents: read
 jobs:
@@ -69,3 +69,17 @@ jobs:
         with:
           name: evgenium-tunnel-rs
           path: transport/evgenium-tunnel-rs/build/
+
+  rust-link:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: transport/evgenium-link-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all-targets

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import threading
 import time
 
 try:
@@ -26,6 +27,10 @@ UNPAID_TEXT = 'Текущий месяц не оплачен'
 MAX_CUSTOM_DAYS = 4000
 _DATE_RE = re.compile(r'(\d{4})-(\d{2})-(\d{2})\Z')
 _MONTH_RE = re.compile(r'(\d{4})-(\d{2})\Z')
+
+
+class BillingCorruptError(ValueError):
+    """Raised when an existing billing.json file cannot be read or parsed cleanly."""
 
 
 def msk_today() -> date:
@@ -123,12 +128,22 @@ def _normalize_record(raw) -> dict:
             standard = None
     if tariff == 'standard' and standard is None:
         tariff = 'infinite'
+    updated_val = raw.get('updated_at')
+    if updated_val is None:
+        updated_at = 0
+    elif isinstance(updated_val, bool):
+        raise BillingCorruptError('invalid_updated_at')
+    else:
+        try:
+            updated_at = int(updated_val)
+        except (ValueError, TypeError) as exc:
+            raise BillingCorruptError('invalid_updated_at') from exc
     rec = {
         'manual_enabled': bool(raw.get('manual_enabled', True)),
         'tariff': tariff,
         'custom_days': custom_days,
         'standard': standard,
-        'updated_at': int(raw.get('updated_at') or 0),
+        'updated_at': updated_at,
     }
     if isinstance(raw.get('anchor_day'), int) and 1 <= raw['anchor_day'] <= 31:
         rec['anchor_day'] = raw['anchor_day']
@@ -138,14 +153,20 @@ def _normalize_record(raw) -> dict:
 def load_billing(path) -> dict:
     p = Path(path)
     try:
-        raw = json.loads(p.read_text())
+        text = p.read_text()
     except FileNotFoundError:
         return {'schema': 1, 'accounts': {}}
+    except (OSError, UnicodeError) as exc:
+        raise BillingCorruptError('corrupt_billing') from exc
+    try:
+        raw = json.loads(text)
+    except (json.JSONDecodeError, ValueError, TypeError) as exc:
+        raise BillingCorruptError('corrupt_billing') from exc
     if not isinstance(raw, dict):
-        return {'schema': 1, 'accounts': {}}
+        raise BillingCorruptError('corrupt_billing')
     accounts_raw = raw.get('accounts', {})
     if not isinstance(accounts_raw, dict):
-        accounts_raw = {}
+        raise BillingCorruptError('corrupt_billing')
     return {
         'schema': 1,
         'accounts': {str(k): _normalize_record(v) for k, v in accounts_raw.items()},
@@ -155,7 +176,7 @@ def load_billing(path) -> dict:
 def save_billing(path, doc) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    temporary = p.with_suffix('.new')
+    temporary = p.with_name(f'{p.name}.new.{os.getpid()}.{threading.get_ident()}')
     payload = {
         'schema': 1,
         'accounts': {
@@ -164,11 +185,16 @@ def save_billing(path, doc) -> None:
         },
     }
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'w') as stream:
-        json.dump(payload, stream, separators=(',', ':'))
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, p)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(payload, stream, separators=(',', ':'))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, p)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     dfd = os.open(p.parent, os.O_DIRECTORY)
     try:
         os.fsync(dfd)
@@ -223,6 +249,28 @@ def _contiguous_paid_end(custom_days: dict, start: date) -> date | None:
     cur = start
     last = None
     while custom_days.get(cur.isoformat()) == 'paid':
+        last = cur
+        cur += timedelta(days=1)
+    return last
+
+
+def _standard_day_state(d: date, custom_days: dict, std_pt: date, std_gs: date, std_ge: date) -> str:
+    explicit = custom_days.get(d.isoformat())
+    if explicit == 'paid':
+        return 'paid'
+    if explicit == 'off':
+        return 'off'
+    if std_gs <= d < std_ge:
+        return 'grace'
+    if d <= std_pt:
+        return 'paid'
+    return 'off'
+
+
+def _standard_contiguous_paid_end(start: date, custom_days: dict, std_pt: date, std_gs: date, std_ge: date) -> date | None:
+    cur = start
+    last = None
+    while _standard_day_state(cur, custom_days, std_pt, std_gs, std_ge) == 'paid':
         last = cur
         cur += timedelta(days=1)
     return last
@@ -337,10 +385,10 @@ def toggle_day(doc: dict, account_id: str, date_str: str, state: str | None = No
     if rec['tariff'] == 'standard' and isinstance(rec.get('standard'), dict):
         std = rec['standard']
         pt = parse_date(std['paid_through'])
+        anchor = int(std.get('anchor_day') or parse_date(std['grace_start']).day)
         if new_state == 'paid' and d == pt + timedelta(days=1):
             new_pt = _contiguous_paid_end(rec['custom_days'], d) or d
             gs = new_pt + timedelta(days=1)
-            anchor = gs.day
             ge = add_one_month(gs, anchor)
             rec['standard'] = {
                 'anchor_day': anchor,
@@ -351,7 +399,6 @@ def toggle_day(doc: dict, account_id: str, date_str: str, state: str | None = No
         elif new_state == 'off' and d == pt and d >= ref:
             new_pt = d - timedelta(days=1)
             gs = new_pt + timedelta(days=1)
-            anchor = gs.day
             ge = add_one_month(gs, anchor)
             rec['standard'] = {
                 'anchor_day': anchor,
@@ -375,11 +422,11 @@ def add_days(doc: dict, account_id: str, days: int = 1, today: date | None = Non
     if rec['tariff'] == 'standard' and isinstance(rec.get('standard'), dict):
         std = rec['standard']
         pt = parse_date(std['paid_through'])
+        anchor = int(std.get('anchor_day') or parse_date(std['grace_start']).day)
         start = max(ref, pt + timedelta(days=1))
         new_pt = start + timedelta(days=days - 1)
         _mark_range(custom_days, start, new_pt, 'paid')
         gs = new_pt + timedelta(days=1)
-        anchor = gs.day
         ge = add_one_month(gs, anchor)
         rec['standard'] = {
             'anchor_day': anchor,
@@ -413,6 +460,8 @@ def add_month(doc: dict, account_id: str, today: date | None = None, month: str 
         end_excl = add_one_month(start, anchor)
         new_pt = end_excl - timedelta(days=1)
         _mark_range(custom_days, start, new_pt, 'paid')
+        for ds in [k for k, v in list(custom_days.items()) if v == 'off' and ref.isoformat() <= k <= new_pt.isoformat()]:
+            custom_days.pop(ds, None)
         gs = end_excl
         ge = add_one_month(gs, anchor)
         rec['standard'] = {
@@ -471,42 +520,48 @@ def evaluate_account(doc: dict, account_id: str, today: date | None = None, mont
         if paid_end is not None:
             paid_until = paid_end.isoformat()
     elif tariff == 'custom':
-        today_str = ref.isoformat()
-        tariff_allowed = custom_days.get(today_str) == 'paid'
-        status = 'active_custom' if tariff_allowed else 'suspended_calendar'
-        future_paid = sorted(k for k, v in custom_days.items() if v == 'paid' and k >= today_str)
-        remaining_days = len(future_paid)
         paid_end = _contiguous_paid_end(custom_days, ref)
+        tariff_allowed = paid_end is not None
+        status = 'active_custom' if tariff_allowed else 'suspended_calendar'
         if paid_end is not None:
             paid_until = paid_end.isoformat()
-        elif future_paid:
-            paid_until = future_paid[-1]
+            remaining_days = (paid_end - ref).days + 1
+        else:
+            paid_until = None
+            remaining_days = 0
     else:
         # standard
-        paid_until = std_pt.isoformat()
         grace_until = (std_ge - timedelta(days=1)).isoformat()
         next_payment_date = std_gs.isoformat()
-        if ref <= std_pt:
+        today_str = ref.isoformat()
+        today_state = _standard_day_state(ref, custom_days, std_pt, std_gs, std_ge)
+        if today_state == 'paid':
+            paid_end = _standard_contiguous_paid_end(ref, custom_days, std_pt, std_gs, std_ge)
             tariff_allowed = True
             status = 'active_paid'
-            remaining_days = (std_pt - ref).days + 1
-        elif ref < std_ge:
+            remaining_days = (paid_end - ref).days + 1
+            paid_until = paid_end.isoformat()
+        elif today_state == 'grace':
             tariff_allowed = True
             status = 'grace_unpaid'
             in_grace = True
             unpaid_notice = True
             remaining_days = 0
+            paid_until = std_pt.isoformat()
+        elif custom_days.get(today_str) == 'off':
+            tariff_allowed = False
+            status = 'suspended_calendar'
+            in_grace = False
+            unpaid_notice = ref >= std_gs
+            remaining_days = 0
+            paid_until = None
         else:
             tariff_allowed = False
             status = 'suspended_unpaid'
             in_grace = False
             unpaid_notice = True
             remaining_days = 0
-        if custom_days.get(ref.isoformat()) == 'off':
-            tariff_allowed = False
-            status = 'suspended_calendar'
-            in_grace = False
-            remaining_days = 0
+            paid_until = std_pt.isoformat()
 
     if not manual_enabled:
         vpn_allowed = False

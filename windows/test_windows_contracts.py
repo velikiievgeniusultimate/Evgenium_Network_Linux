@@ -23,10 +23,10 @@ def _strip_cs_strings_and_comments(text: str) -> str:
 
 
 class WindowsContractsTest(unittest.TestCase):
-    def test_version_and_evgenium_ps1_match_031(self) -> None:
+    def test_version_and_evgenium_ps1_match_032(self) -> None:
         version = (WIN_DIR / "VERSION").read_text(encoding="utf-8").strip()
         self.assertRegex(version, r"^\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?$")
-        self.assertEqual(version, "0.3.1")
+        self.assertEqual(version, "0.3.2")
         ps1 = (WIN_DIR / "Evgenium.ps1").read_text(encoding="utf-8")
         self.assertIn(f"$script:Version = '{version}'", ps1)
 

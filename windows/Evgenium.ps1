@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $global:EvgeniumExitCode = 0
-$script:Version = '0.3.1'
+$script:Version = '0.3.2'
 $script:OperationMessage = ''
 $global:EvgeniumInstallerStarted = $false
 $script:GuiPumpActive = $false
@@ -338,7 +338,7 @@ function Enroll($State) {
     } catch {
         $detail = Read-HttpErrorDetail $_.Exception
         $status = [int]$detail.status
-        if ($detail.billing) { Save-BillingCache $State.device $detail.billing }
+        if ($detail.billing -and (Read-State).device -ceq $State.device) { Save-BillingCache $State.device $detail.billing }
         if ($status -eq 401) { throw 'Токен недействителен или доступ отозван. Проверьте токен.' }
         if ($status -eq 403) {
             $errCode = ([string]$detail.error).ToLowerInvariant()

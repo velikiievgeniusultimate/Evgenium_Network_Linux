@@ -1,6 +1,6 @@
 # EvgeniumVPN
 
-Linux **0.7.0**. Один VPN по клиентскому токену, основной вход через российский
+Linux **0.7.2**. Один VPN по клиентскому токену, основной вход через российский
 HSVDS с выходом в Эстонии. В GUI и CLI есть ручной выбор маршрута и «Автоматически». Автоматический режим
 один раз измеряет доступные пути и сохраняет порядок; каждое включение начинает
 с первого места, а при сбое пробуется следующий. Нет штрафов и исключения путей.
@@ -9,9 +9,9 @@ HSVDS с выходом в Эстонии. В GUI и CLI есть ручной �
 `vpn route ee-evgt-rs`, `vpn route ee-evgt-ru-rs`.
 [Резервирование и добровольные отчёты](RESILIENCE.md).
 
-## Windows и iPhone
+## Windows, Android и iPhone
 
-**Windows 10/11 x64: 0.2.6.** Обычный Setup.exe подготавливает компоненты с
+**Windows 10/11 x64: 0.3.1.** Обычный Setup.exe подготавливает компоненты с
 правами администратора, создаёт ярлык с фирменным значком и сохраняет настройки
 при обновлении. Исправлена ошибка прав при обычном запуске версии 0.2.0.
 
@@ -33,7 +33,11 @@ Waydroid в Windows нет.
 размеров и отрисовки с разным DPI. Полный сетевой прогон выполняется на отдельном
 Windows-стенде. Повторная проверка на физическом ПК ещё нужна; EXE без подписи.
 
-[Установщик Windows 0.2.6 x64](https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/windows-v0.2.6)
+[Установщик Windows 0.3.1 x64](https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/windows-v0.3.1)
+
+**Android: 0.3.0 (`versionCode 23`).** Подписанный APK для Android 8.0+ (arm64-v8a, armeabi-v7a, x86_64) с выбором маршрутов (`ru-udp`, `ee-tls`, `ee-evgt`, `ee-evgt-ru`), виджетом, отображением подписки и выбором канала обновлений (`stable` / `experimental`).
+
+[Релиз Android 0.3.0 (APK и исходный код GPL-2.0)](https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/android-v0.3.0)
 
 **iPhone: официальный WireGuard и профиль из публичного сайта.** Введите тот же
 EVN1-токен и имя устройства, скачайте `.conf` и импортируйте в WireGuard. На каждом
@@ -209,6 +213,8 @@ vpn repair
 vpn toggle
 vpn status --ip
 vpn status --json
+vpn billing
+vpn billing --refresh
 vpn watch
 vpn rules
 vpn base list

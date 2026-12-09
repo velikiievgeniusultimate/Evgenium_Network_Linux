@@ -1148,6 +1148,122 @@ public final class BillingJvmTestRunner {
     check(afterSwitch != null && "active_infinite".equals(afterSwitch.status),
         "stale concurrent response must not clobber new account cache");
 
+    // 2h. HTTP_403 / billing_disabled / access_disabled throw HTTP_403 while PRESERVING cached billing;
+    // HTTP_401 / billing_rejected clear cached billing
+    writeDeviceProfile(ctx, id1, dev1);
+    Credentials.billing(ctx, true, tok1, okPrimary);
+    check(Credentials.cachedBilling(ctx) != null, "cache populated before 2h");
+
+    // 2h-1: Primary HTTP_403 skips portal, throws HTTP_403, preserves cache
+    Credentials.BillingTransport primary403 = new Credentials.BillingTransport() {
+      public JSONObject primary(Context c, JSONObject body) throws Exception {
+        throw new IOException("HTTP_403");
+      }
+      public JSONObject portal(Context c, JSONObject body) throws Exception {
+        throw new AssertionError("portal must NOT be called on HTTP_403");
+      }
+    };
+    boolean threwPrimary403 = false;
+    try {
+      Credentials.billing(ctx, true, tok1, primary403);
+    } catch (IOException e) {
+      threwPrimary403 = "HTTP_403".equals(e.getMessage());
+    }
+    check(threwPrimary403, "primary HTTP_403 throws");
+    check(Credentials.cachedBilling(ctx) != null, "primary HTTP_403 must preserve cached billing");
+
+    // 2h-2: Portal HTTP_403 throws HTTP_403, preserves cache
+    Credentials.BillingTransport portal403 = new Credentials.BillingTransport() {
+      public JSONObject primary(Context c, JSONObject body) throws Exception {
+        throw new SocketTimeoutException("timeout");
+      }
+      public JSONObject portal(Context c, JSONObject body) throws Exception {
+        throw new IOException("HTTP_403");
+      }
+    };
+    boolean threwPortal403 = false;
+    try {
+      Credentials.billing(ctx, true, tok1, portal403);
+    } catch (IOException e) {
+      threwPortal403 = "HTTP_403".equals(e.getMessage());
+    }
+    check(threwPortal403, "portal HTTP_403 throws");
+    check(Credentials.cachedBilling(ctx) != null, "portal HTTP_403 must preserve cached billing");
+
+    // 2h-3: JSON {"ok": false, "error": "billing_disabled"} throws HTTP_403 and preserves cache
+    Credentials.BillingTransport bodyBillingDisabled = new Credentials.BillingTransport() {
+      public JSONObject primary(Context c, JSONObject body) throws Exception {
+        return new JSONObject("{\\"ok\\":false,\\"error\\":\\"billing_disabled\\"}");
+      }
+      public JSONObject portal(Context c, JSONObject body) throws Exception {
+        throw new AssertionError("unused");
+      }
+    };
+    boolean threwBillingDisabled = false;
+    try {
+      Credentials.billing(ctx, true, tok1, bodyBillingDisabled);
+    } catch (IOException e) {
+      threwBillingDisabled = "HTTP_403".equals(e.getMessage());
+    }
+    check(threwBillingDisabled, "billing_disabled throws HTTP_403");
+    check(Credentials.cachedBilling(ctx) != null, "billing_disabled must preserve cached billing");
+
+    // 2h-4: JSON {"ok": false, "error": "access_disabled"} on portal throws HTTP_403 and preserves cache
+    Credentials.BillingTransport bodyAccessDisabled = new Credentials.BillingTransport() {
+      public JSONObject primary(Context c, JSONObject body) throws Exception {
+        throw new SocketTimeoutException("timeout");
+      }
+      public JSONObject portal(Context c, JSONObject body) throws Exception {
+        return new JSONObject("{\\"ok\\":false,\\"error\\":\\"access_disabled\\"}");
+      }
+    };
+    boolean threwAccessDisabled = false;
+    try {
+      Credentials.billing(ctx, true, tok1, bodyAccessDisabled);
+    } catch (IOException e) {
+      threwAccessDisabled = "HTTP_403".equals(e.getMessage());
+    }
+    check(threwAccessDisabled, "access_disabled throws HTTP_403");
+    check(Credentials.cachedBilling(ctx) != null, "access_disabled must preserve cached billing");
+
+    // 2h-5: Primary HTTP_401 skips portal, throws HTTP_401, and clears cache
+    Credentials.BillingTransport primary401 = new Credentials.BillingTransport() {
+      public JSONObject primary(Context c, JSONObject body) throws Exception {
+        throw new IOException("HTTP_401");
+      }
+      public JSONObject portal(Context c, JSONObject body) throws Exception {
+        throw new AssertionError("portal must NOT be called on HTTP_401");
+      }
+    };
+    boolean threwPrimary401 = false;
+    try {
+      Credentials.billing(ctx, true, tok1, primary401);
+    } catch (IOException e) {
+      threwPrimary401 = "HTTP_401".equals(e.getMessage());
+    }
+    check(threwPrimary401, "primary HTTP_401 throws");
+    check(Credentials.cachedBilling(ctx) == null, "primary HTTP_401 cleared billing cache");
+
+    // 2h-6: Non-403 error envelope (e.g. invalid_token) throws billing_rejected and clears cache
+    Credentials.billing(ctx, true, tok1, okPrimary);
+    check(Credentials.cachedBilling(ctx) != null, "cache repopulated before 2h-6");
+    Credentials.BillingTransport bodyRejected = new Credentials.BillingTransport() {
+      public JSONObject primary(Context c, JSONObject body) throws Exception {
+        return new JSONObject("{\\"ok\\":false,\\"error\\":\\"invalid_token\\"}");
+      }
+      public JSONObject portal(Context c, JSONObject body) throws Exception {
+        throw new AssertionError("unused");
+      }
+    };
+    boolean threwBillingRejected = false;
+    try {
+      Credentials.billing(ctx, true, tok1, bodyRejected);
+    } catch (IOException e) {
+      threwBillingRejected = "billing_rejected".equals(e.getMessage());
+    }
+    check(threwBillingRejected, "non-403 rejection throws billing_rejected");
+    check(Credentials.cachedBilling(ctx) == null, "billing_rejected cleared billing cache");
+
     // 3. HomeActivity.BillingPolicy pure-Java tests
     checkEq(HomeActivity.BillingPolicy.BannerKind.NONE,
         HomeActivity.BillingPolicy.resolveBanner(false, false, false, true), "missing data => NONE");

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3" xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap uap3 com rescap">
- <Identity Name="Evgenium.Network.Widget" Publisher="CN=EvgeniumVPN" Version="0.3.1.0" ProcessorArchitecture="x64"/>
+ <Identity Name="Evgenium.Network.Widget" Publisher="CN=EvgeniumVPN" Version="0.3.2.0" ProcessorArchitecture="x64"/>
  <Properties><DisplayName>EvgeniumVPN</DisplayName><PublisherDisplayName>EvgeniumVPN</PublisherDisplayName><Logo>Assets\app-50.png</Logo></Properties>
  <Resources><Resource Language="ru-ru"/><Resource Language="en-us"/></Resources>
  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/></Dependencies>

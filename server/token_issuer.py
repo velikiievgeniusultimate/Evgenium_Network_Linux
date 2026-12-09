@@ -662,9 +662,14 @@ class Handler(socketserver.StreamRequestHandler):
             elif isinstance(body,dict) and body.get('operation')=='device':
                 result={'ok':True,'device':device_info(body)}
             else:result = {'ok': True, 'profile': enroll(body)}
-        except PermissionError:
+        except billing.BillingCorruptError:
+            result = {'ok': False, 'error': 'billing_corrupt'}
+        except PermissionError as exc:
             time.sleep(.3)
-            result = {'ok': False, 'error': 'invalid_token_or_device'}
+            if str(exc) == 'access_disabled':
+                result = {'ok': False, 'error': 'billing_disabled'}
+            else:
+                result = {'ok': False, 'error': 'invalid_token_or_device'}
         except (ValueError, OSError, subprocess.TimeoutExpired, RuntimeError):
             result = {'ok': False, 'error': 'enrollment_failed'}
         self.wfile.write(json.dumps(result, separators=(',', ':')).encode()+b'\n')

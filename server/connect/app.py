@@ -284,6 +284,8 @@ def create_app(config=None, issuer_call=None):
             abort(503)
         if not result.get('ok'):
             error = result.get('error')
+            if error in ('billing_disabled', 'access_disabled'):
+                return jsonify(error='billing_disabled'), 403
             if error in ('token_invalid', 'invalid_token', 'invalid_token_or_device', 'unauthorized', 'token_disabled', 'account_disabled'):
                 abort(401)
             if error in ('device_conflict', 'public_key_conflict'):

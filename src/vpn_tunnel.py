@@ -1204,11 +1204,67 @@ def tls_request(address, path, body=None, client=False, timeout=8, identity=SERV
                            headers={'Content-Type': 'application/json', 'Connection': 'close'})
         response = connection.getresponse()
         raw = response.read(20001)
+        if 500 <= response.status < 600:
+            raise http.client.HTTPException(f'http_{response.status}')
         if response.status != 200 or len(raw) > 20000:
             raise RuntimeError('request_rejected')
         return json.loads(raw)
     finally:
         connection.close()
+
+
+PORTAL_HOST = 'connect.velikiievgenius.com'
+
+
+def _portal_billing_request(payload, timeout=5):
+    context = ssl.create_default_context()
+    session_conn = http.client.HTTPSConnection(PORTAL_HOST, 443, timeout=timeout, context=context)
+    try:
+        session_conn.request('GET', '/api/session', headers={'Accept': 'application/json', 'Connection': 'close'})
+        session_resp = session_conn.getresponse()
+        session_raw = session_resp.read(20001)
+        if session_resp.status != 200 or len(session_raw) > 20000:
+            raise http.client.HTTPException(f'http_{session_resp.status}')
+        sid = ''
+        for header in session_resp.headers.get_all('Set-Cookie') or ():
+            pair = header.split(';', 1)[0].strip()
+            name, sep, value = pair.partition('=')
+            if sep and name.strip() == '__Host-evg_connect':
+                sid = value.strip().strip('"')
+                break
+        session_data = json.loads(session_raw)
+        csrf = session_data.get('csrf') if isinstance(session_data, dict) else None
+        if not sid or not isinstance(csrf, str) or not csrf:
+            raise ValueError('invalid_portal_session')
+    finally:
+        session_conn.close()
+
+    body = json.dumps(payload, separators=(',', ':')).encode()
+    billing_conn = http.client.HTTPSConnection(PORTAL_HOST, 443, timeout=timeout, context=context)
+    try:
+        billing_conn.request(
+            'POST',
+            '/api/billing',
+            body=body,
+            headers={
+                'Content-Type': 'application/json',
+                'Cookie': f'__Host-evg_connect={sid}',
+                'X-CSRF-Token': csrf,
+                'Connection': 'close',
+            },
+        )
+        billing_resp = billing_conn.getresponse()
+        billing_raw = billing_resp.read(20001)
+        if billing_resp.status in (401, 403):
+            raise RuntimeError('request_rejected')
+        if billing_resp.status != 200 or len(billing_raw) > 20000:
+            raise http.client.HTTPException(f'http_{billing_resp.status}')
+        data = json.loads(billing_raw)
+        if not isinstance(data, dict):
+            raise ValueError('invalid_portal_response')
+        return data
+    finally:
+        billing_conn.close()
 
 
 def enroll():
@@ -1265,7 +1321,7 @@ def enroll():
             fingerprint = hashlib.sha256(json.dumps({key: route.get(key) for key in ('dev', 'gateway', 'prefsrc')}, sort_keys=True).encode()).hexdigest()
             write(ROOT/'profile.json', json.dumps({**profile, 'endpoint': address, 'physical_network': fingerprint}))
             return profile['identity'], address
-        except (OSError, ssl.SSLError, RuntimeError) as exc:
+        except (OSError, ssl.SSLError, RuntimeError, http.client.HTTPException) as exc:
             last = exc
     raise RuntimeError('enrollment_unavailable') from last
 
@@ -1465,19 +1521,40 @@ def billing_status(refresh=False):
     if not (ROOT / 'device').exists():
         write(ROOT / 'device', secrets.token_hex(16))
     payload = {'token': (ROOT / 'token').read_text().strip(), 'device': (ROOT / 'device').read_text().strip()}
+    reply = None
+    primary_exc = None
     try:
         with namespace() if Path('/run/netns/' + NS).exists() else contextlib.nullcontext():
             reply = tls_request(SERVER, '/billing', payload, timeout=5)
-        if not isinstance(reply, dict) or reply.get('ok') is not True or not isinstance(reply.get('billing'), dict):
-            raise ValueError('invalid_billing')
-        cached = _cache_billing(reply['billing'])
-        if cached is None:
-            raise ValueError('invalid_billing')
-        return cached
-    except RuntimeError:
+    except RuntimeError as exc:
+        primary_exc = exc
+    except (OSError, ssl.SSLError, ValueError, KeyError, http.client.HTTPException) as exc:
+        primary_exc = exc
+    if primary_exc is None:
+        try:
+            if not isinstance(reply, dict) or reply.get('ok') is not True or not isinstance(reply.get('billing'), dict):
+                raise ValueError('invalid_billing')
+            cached = _cache_billing(reply['billing'])
+            if cached is None:
+                raise ValueError('invalid_billing')
+            return cached
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            primary_exc = exc
+    if isinstance(primary_exc, RuntimeError):
         sync_error = 'request_rejected'
-    except (OSError, ssl.SSLError, ValueError, KeyError, http.client.HTTPException):
-        sync_error = 'unavailable'
+    else:
+        try:
+            portal_reply = _portal_billing_request(payload, timeout=5)
+            if not isinstance(portal_reply, dict) or portal_reply.get('ok') is not True or not isinstance(portal_reply.get('billing'), dict):
+                raise ValueError('invalid_billing')
+            cached = _cache_billing(portal_reply['billing'])
+            if cached is None:
+                raise ValueError('invalid_billing')
+            return cached
+        except RuntimeError:
+            sync_error = 'request_rejected'
+        except (OSError, ssl.SSLError, ValueError, KeyError, TypeError, http.client.HTTPException, urllib.error.URLError):
+            sync_error = 'unavailable'
     existing = _read_billing_cache()
     if existing.get('available') or 'tariff' in existing or 'vpn_allowed' in existing:
         clean = {k: v for k, v in existing.items() if k not in ('available', 'cached', 'token')}

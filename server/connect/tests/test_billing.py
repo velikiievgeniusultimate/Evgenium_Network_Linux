@@ -3,6 +3,8 @@ import base64
 import importlib.util
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -118,6 +120,96 @@ class ConnectBillingTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json['billing']['status'], 'grace_unpaid')
         self.assertEqual(resp.json['billing']['unpaid_text'], 'Текущий месяц не оплачен')
+
+    def test_enroll_returns_403_billing_disabled_and_keeps_account_disabled_401(self):
+        for err in ('billing_disabled', 'access_disabled'):
+            self.reply = {'ok': False, 'error': err}
+            resp = self.post('/api/enroll', {'token': TOKEN, 'device': DEVICE, 'public_key': KEY, 'name': 'PC'})
+            self.assertEqual(resp.status_code, 403)
+            self.assertEqual(resp.json, {'error': 'billing_disabled'})
+            self.assertNotIn(TOKEN, resp.text)
+
+        self.reply = {'ok': False, 'error': 'account_disabled'}
+        resp_acc = self.post('/api/enroll', {'token': TOKEN, 'device': DEVICE, 'public_key': KEY, 'name': 'PC'})
+        self.assertEqual(resp_acc.status_code, 401)
+        self.assertEqual(resp_acc.json, {'error': 'token_invalid'})
+        self.assertNotIn(TOKEN, resp_acc.text)
+
+    def test_billing_returns_200_vpn_allowed_false_across_suspended_statuses(self):
+        for status in ('disabled_by_admin', 'suspended_unpaid', 'suspended_calendar'):
+            self.reply = {
+                'ok': True,
+                'billing': sample_billing(
+                    access_enabled=(status != 'disabled_by_admin'),
+                    vpn_allowed=False,
+                    status=status,
+                    in_grace=False,
+                ),
+            }
+            resp = self.post('/api/billing')
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.json['ok'])
+            self.assertFalse(resp.json['billing']['vpn_allowed'])
+            self.assertEqual(resp.json['billing']['status'], status)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node is needed for connect.js contract check')
+    def test_connect_js_billing_disabled_shows_russian_message_and_triggers_discard(self):
+        script = r'''
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const elements = {};
+for (const id of [
+  'enroll-form', 'token', 'device-name', 'status', 'create-profile', 'token-toggle',
+  'result', 'profile-name', 'download-profile', 'change-token', 'profile-filename',
+  'import-filename', 'result-title', 'download-next'
+]) {
+  elements[id] = {
+    value: '', hidden: false, readOnly: false, disabled: false, textContent: '', type: 'password',
+    handlers: {}, classArgs: [],
+    classList: { toggle: function (cls, on) { elements[id].classArgs.push([cls, on]); } },
+    setAttribute: () => {}, focus: () => {},
+    addEventListener: function (e, h) { this.handlers[e] = h; }
+  };
+}
+elements.token.value = 'EVN1-' + 't'.repeat(43);
+elements['device-name'].value = 'TestPC';
+let generated = 0, counter = 0, requests = [];
+const context = {
+  Uint8Array, Blob, console,
+  document: { getElementById: id => elements[id], createElement: () => ({ click: () => {}, remove: () => {} }), body: { appendChild: () => {} } },
+  URL: { createObjectURL: () => 'blob:local', revokeObjectURL: () => {} },
+  window: {
+    isSecureContext: true,
+    crypto: { getRandomValues: out => { counter++; out.fill(counter); return out; } },
+    wireguard: { generateKeypair: () => { generated++; return { publicKey: Buffer.alloc(32, generated).toString('base64'), privateKey: Buffer.alloc(32, 99).toString('base64') }; } },
+    setTimeout: () => {}
+  },
+  fetch: async (url, opts) => {
+    if (url === '/api/session') return { ok: true, json: async () => ({ csrf: 'c'.repeat(43) }) };
+    const req = JSON.parse(opts.body);
+    requests.push(req);
+    return { ok: false, status: 403, json: async () => ({ error: 'billing_disabled' }) };
+  }
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+(async () => {
+  const submit = elements['enroll-form'].handlers.submit;
+  await submit({ preventDefault: () => {} });
+  assert(elements.status.textContent.includes('Доступ к VPN приостановлен'), 'expected Russian billing_disabled message, got: ' + elements.status.textContent);
+  assert.strictEqual(elements.status.classArgs.some(([c, on]) => c === 'error' && on === true), true);
+  assert.strictEqual(elements.result.hidden, true);
+  assert.strictEqual(elements['download-next'].hidden, true);
+  assert.strictEqual(elements['import-filename'].textContent, 'EVG-\u2026.conf');
+  assert.strictEqual(generated, 1);
+  // Because discard() cleared keys/device, a subsequent submit must generate a fresh keypair and device id
+  await submit({ preventDefault: () => {} });
+  assert.strictEqual(generated, 2);
+  assert.notStrictEqual(requests[0].device, requests[1].device);
+  assert.notStrictEqual(requests[0].public_key, requests[1].public_key);
+  process.stdout.write('connect.js billing_disabled contract ok\n');
+})().catch(e => { console.error(e); process.exitCode = 1; });
+'''
+        output = subprocess.check_output(['node', '-e', script, str(ROOT / 'static/connect.js')], text=True)
+        self.assertIn('connect.js billing_disabled contract ok', output)
 
 
 if __name__ == '__main__':

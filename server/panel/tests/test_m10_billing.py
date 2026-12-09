@@ -1,17 +1,21 @@
 """Comprehensive tests for M10 Panel Billing API, Broker lock safety, Shaper sync, and CSP/UI."""
 from contextlib import closing
+import fcntl
 import json
+import os
 from pathlib import Path
 import re
 import socket
 import socketserver
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from cryptography.fernet import Fernet
 
 PANEL = Path(__file__).resolve().parents[1]
@@ -147,6 +151,145 @@ class BrokerBillingTests(unittest.TestCase):
         self.assertEqual(bad_date, {'ok': False, 'error': 'invalid_date'})
         bad_tariff = rpc({'op': 'billing-set-tariff', 'id': self.aid, 'tariff': 'gold'})
         self.assertEqual(bad_tariff, {'ok': False, 'error': 'invalid_tariff'})
+
+        # Corrupt billing.json maps BillingCorruptError -> billing_corrupt
+        self.accounts.billing_path().write_text('{corrupt-json')
+        for op in (
+            {'op': 'billing-calendar', 'id': self.aid, 'month': '2026-12'},
+            {'op': 'billing-toggle-access', 'id': self.aid, 'enabled': False},
+        ):
+            self.assertEqual(rpc(op), {'ok': False, 'error': 'billing_corrupt'})
+
+    def test_threading_broker_serializes_mutations_and_slow_snapshot_never_blocks_billing_or_limits(self):
+        self.assertIsInstance(
+            broker.ThreadingBrokerServer,
+            type,
+        )
+        self.assertTrue(issubclass(broker.ThreadingBrokerServer, socketserver.ThreadingUnixStreamServer))
+        self.assertGreaterEqual(broker.ThreadingBrokerServer.request_queue_size, 32)
+        self.assertTrue(broker.ThreadingBrokerServer.daemon_threads)
+
+        # Mock issuer.SOCKET with a ThreadingUnixStreamServer that asserts accounts.lock is released before socket RPC
+        issuer_sock = self.root / 'issuer.sock'
+        self.issuer.SOCKET = issuer_sock
+        lock_release_ok = []
+        issuer_ref = self.issuer
+
+        class MockThreadingIssuerHandler(socketserver.StreamRequestHandler):
+            def handle(self):
+                _ = json.loads(self.rfile.readline(4097))
+                # Non-blocking LOCK_EX on a fresh fd proves accounts.lock is NOT held by broker across issuer.SOCKET
+                with (issuer_ref.ROOT / 'accounts.lock').open('a') as f:
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        lock_release_ok.append(True)
+                        fcntl.flock(f, fcntl.LOCK_UN)
+                    except BlockingIOError:
+                        lock_release_ok.append(False)
+                self.wfile.write(b'{"ok":true,"result":{"peers":0}}\n')
+
+        class MockThreadingIssuerServer(socketserver.ThreadingUnixStreamServer):
+            daemon_threads = True
+            request_queue_size = 32
+
+        issuer_srv = MockThreadingIssuerServer(str(issuer_sock), MockThreadingIssuerHandler)
+        issuer_thread = threading.Thread(target=issuer_srv.serve_forever, daemon=True)
+        issuer_thread.start()
+        self.addCleanup(issuer_srv.server_close)
+        self.addCleanup(issuer_srv.shutdown)
+
+        broker_sock = self.root / 'broker.sock'
+        srv = broker.ThreadingBrokerServer(str(broker_sock), broker.Handler)
+        srv.allowed_uid = os.geteuid()
+        srv.accounts = self.accounts
+        srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_thread.start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        def call_broker(payload):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(10)
+                s.connect(str(broker_sock))
+                s.sendall(json.dumps(payload).encode() + b'\n')
+                line = s.makefile('rb').readline()
+            return json.loads(line)
+
+        # 1) Concurrent _mutate_billing calls serialize cleanly via _op_lock without lost updates
+        dates = [f'2026-12-{day:02d}' for day in range(1, 13)]
+        barrier = threading.Barrier(len(dates))
+        results = []
+        errors = []
+        res_lock = threading.Lock()
+
+        def mutate_worker(d_str):
+            try:
+                barrier.wait(timeout=5)
+                resp = call_broker({'op': 'billing-calendar-toggle', 'id': self.aid, 'date': d_str, 'state': 'paid'})
+                with res_lock:
+                    results.append(resp)
+            except Exception as exc:
+                with res_lock:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=mutate_worker, args=(d,)) for d in dates]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=15)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), len(dates))
+        self.assertTrue(all(r.get('ok') is True for r in results), results)
+        self.assertEqual(len(lock_release_ok), len(dates))
+        self.assertTrue(all(lock_release_ok), lock_release_ok)
+        bdoc = billing.load_billing(self.accounts.billing_path())
+        custom_days = bdoc['accounts'][self.aid]['custom_days']
+        for d in dates:
+            self.assertEqual(custom_days.get(d), 'paid', f'lost update for {d}: {custom_days}')
+
+        # 2) Slow snapshot() in all_connections/health must NOT block concurrent billing or limits RPCs
+        snap_entered = threading.Event()
+        snap_release = threading.Event()
+        snap_result = {}
+
+        def slow_all_connections(_issuer):
+            snap_entered.set()
+            snap_release.wait(timeout=10)
+            return {'available': True, 'sources': {'ikev2': True, 'wireguard': True}, 'items': [], 'sampled_at': int(time.time())}
+
+        fake_health = {
+            'sampled_at': int(time.time()), 'services': {}, 'load_average': [0.1, 0.1, 0.1],
+            'memory_available_mib': 512, 'resource_hold': False, 'link': None,
+        }
+
+        with patch.object(broker, 'all_connections', side_effect=slow_all_connections), \
+                patch.object(broker, 'health', return_value=fake_health), \
+                patch.object(broker, 'connections', return_value={'available': True, 'items': []}):
+            snap_thread = threading.Thread(
+                target=lambda: snap_result.update(call_broker({'op': 'snapshot'})),
+                daemon=True,
+            )
+            snap_thread.start()
+            self.assertTrue(snap_entered.wait(timeout=5))
+
+            # While snapshot() is blocked in slow subprocess collection, billing & limits calls succeed immediately
+            r_bill = call_broker({'op': 'billing-calendar-toggle', 'id': self.aid, 'date': '2026-12-20', 'state': 'paid'})
+            r_set_lim = call_broker({'op': 'set-limit', 'id': self.aid, 'download_mbps': 25, 'upload_mbps': 25})
+            r_get_lim = call_broker({'op': 'get-limits'})
+            self.assertTrue(r_bill.get('ok'), r_bill)
+            self.assertTrue(r_set_lim.get('ok'), r_set_lim)
+            self.assertTrue(r_get_lim.get('ok'), r_get_lim)
+            self.assertEqual(r_get_lim['data']['accounts'][self.aid]['download_mbps'], 25)
+
+            # Release snapshot() and confirm it completes cleanly
+            snap_release.set()
+            snap_thread.join(timeout=10)
+            self.assertTrue(snap_result.get('ok'), snap_result)
+
+        # 3) Corrupt billing.json over real socket returns billing_corrupt
+        self.accounts.billing_path().write_text('{broken')
+        self.assertEqual(call_broker({'op': 'billing-calendar', 'id': self.aid, 'month': '2026-12'}), {'ok': False, 'error': 'billing_corrupt'})
 
 
 class PanelBillingApiAndUiTests(unittest.TestCase):

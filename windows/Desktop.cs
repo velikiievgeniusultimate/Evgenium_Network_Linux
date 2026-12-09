@@ -295,7 +295,7 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
      billingAlertBorder.BorderBrush=Accent;
      billingAlertTitle.Text=billingStatus=="suspended_unpaid"?"Доступ приостановлен: период просрочки истёк":"Доступ приостановлен по тарифу";
      billingAlertTitle.Foreground=BrushOf("#ffad9e");
-     billingAlertDetail.Text=billingStatus=="suspended_unpaid"?"Льготный период оплаты (period expired) завершился. Обратитесь к администратору для продления.":"Текущий день неактивен в календаре тарифа (period expired). Обратитесь к администратору для продления.";
+     billingAlertDetail.Text=billingStatus=="suspended_unpaid"?"Льготный период оплаты завершился. Обратитесь к администратору для продления.":"Текущий день неактивен в календаре тарифа. Обратитесь к администратору для продления.";
     }else{
      billingAlertBorder.Background=BrushOf("#352718");
      billingAlertBorder.BorderBrush=BrushOf("#d99b38");

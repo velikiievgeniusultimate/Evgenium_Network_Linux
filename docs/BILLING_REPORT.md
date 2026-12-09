@@ -1,7 +1,7 @@
 # Отчёт по реализации биллинга, управления доступом и релизов 3 платформ (M10 / SM1–SM5)
 
 **Дата:** 2026-12-09 UTC  
-**Статус:** **ВНЕДРЕНО В ПРОДАКШН (ZERO-DOWNTIME)** — серверный стек биллинга и исправления SM1 развёрнуты на `HSVDS` и `Estonia` без разрыва активных VPN-сессий (`R3`), клиенты Linux (`0.7.1`), Windows (`0.3.1`) и Android (`0.3.0`, `versionCode 23`) подготовлены, подписанный релиз `android-v0.3.0` опубликован на GitHub.
+**Статус:** **ВНЕДРЕНО В ПРОДАКШН (ZERO-DOWNTIME)** — серверный стек биллинга и исправления SM1 развёрнуты на `HSVDS` и `Estonia` без разрыва активных VPN-сессий (`R3`), релизы Linux (`v0.7.1`), Windows (`windows-v0.3.1`) и подписанный Android (`android-v0.3.0`, `versionCode 23`) опубликованы на GitHub.
 
 ---
 
@@ -50,8 +50,8 @@
 
 | Платформа | Версия | Артефакты и проверка |
 |---|---|---|
-| **Linux (CLI + Qt6 QML GUI)** | `0.7.1` | Восстановлены `dist/vpn-manager-0.7.0.tar.gz*` (`v0.7.0`). Обновлены `VERSION`, `src/vpnctl.py`, `CHANGELOG.md` (`## Linux 0.7.1 — EvgeniumVPN`). Детерминированный пересбор `scripts/build_release.py --channels stable experimental testing`: `dist/vpn-manager-0.7.1.tar.gz` (`sha256: c3895e525b726b38db1c73b6c35d0b3b1f975b978d87bf842a34678697a1daaf`), обновлены `update/{stable,experimental,testing}.json`. `tests/test_release.py`: `2/2 OK`. |
-| **Windows (x64 WPF + Go Engine)** | `0.3.1` | Обновлены `windows/VERSION`, `windows/Evgenium.ps1`, `windows/README.txt`, `windows/widgets/Package.appxmanifest` (`0.3.1.0`), `server/connect/templates/index.html` (`windows-v0.3.1`), `windows/test_windows_contracts.py` и `CHANGELOG.md` (`## Windows 0.3.1 — EvgeniumVPN`). `windows` unit-тесты: `24/24 OK (skipped=4 Windows-only)`. Манифесты `releases/windows/*.json` не изменены до автоматической публикации `windows.yml` CI. |
+| **Linux (CLI + Qt6 QML GUI)** | `0.7.1` | Восстановлены `dist/vpn-manager-0.7.0.tar.gz*` (`v0.7.0`). Обновлены `VERSION`, `src/vpnctl.py`, `CHANGELOG.md` (`## Linux 0.7.1 — EvgeniumVPN`). Детерминированный пересбор `scripts/build_release.py --channels stable experimental testing`: `dist/vpn-manager-0.7.1.tar.gz` (`139446` Б, `sha256: 20d465b74a280495aeabccba3beaff12a9b0f11446a16bc1673ab6abb51e4984`), обновлены `update/{stable,experimental,testing}.json`, опубликован релиз `v0.7.1`. `tests/test_release.py`: `2/2 OK`. |
+| **Windows (x64 WPF + Go Engine)** | `0.3.1` | Обновлены `windows/VERSION`, `windows/Evgenium.ps1`, `windows/README.txt`, `windows/widgets/Package.appxmanifest` (`0.3.1.0`), `server/connect/templates/index.html` (`windows-v0.3.1`), `windows/test_windows_contracts.py` и `CHANGELOG.md` (`## Windows 0.3.1 — EvgeniumVPN`). `windows` unit-тесты: `24/24 OK (skipped=4 Windows-only)`. Опубликован релиз `windows-v0.3.1` (`Evgenium-Windows-0.3.1-x64-Setup.exe`, `24625864` Б, `sha256: 995ddc7fa331ba68575f7590430a7c636ce76406943889b107bd3a71ca05acc3`), манифесты `releases/windows/stable.json` и `releases/windows/experimental.json` обновлены до `0.3.1`. |
 | **Android (APK + GPL-2.0 Bundle)** | `0.3.0` (`versionCode 23`) | Локальная релизная сборка и подпись (`EVG_ANDROID_RELEASE=1`, `EVG_SIGNING_DIR=/home/Evgenius/Desktop/Evgenium-Android-Release`): `Evgenium-Android-0.3.0.apk` (`sha256: bb38208008f993fc8926a68e834de840efeb070ddc43276bc9871bb744b4dcf9`). Проверено `apksigner verify --print-certs` (`2cc051f3ec0950ac29a3e86772449e9d8492fed078e323768d25facb397f9aee` — точное совпадение с `android/release-certificate.der`) и `zipalign -c -P 16 4`. Опубликован стабильный релиз [`android-v0.3.0`](https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/android-v0.3.0) с GPL-2.0 комплектом (`Evgenium-Android-0.3.0-sources.tar.gz`, `SBOM.json`, `SHA256SUMS`, `SOURCE-README.txt`). Обновлены `releases/android/{stable,experimental,beta}.json`, `android/update-manifest.py --check` пройден. |
 
 ---

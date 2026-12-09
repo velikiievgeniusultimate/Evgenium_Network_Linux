@@ -47,11 +47,13 @@ jobs:
         shell: powershell
         run: |
           & .\windows\support-checks-test.ps1 | Tee-Object "$env:RUNNER_TEMP\evgenium-windows\support-checks.log"
-      - name: Verify Zapret cleanup and Windows contracts
+      - name: Verify Zapret cleanup, Windows billing, and contracts
         shell: powershell
         run: |
           python .\windows\test_zapret_cleanup.py
           if ($LASTEXITCODE) {throw "Cleanup regression tests failed"}
+          python .\windows\test_windows_billing.py -v
+          if ($LASTEXITCODE) {throw "Windows billing tests failed"}
           python .\windows\test_windows_contracts.py -v
           if ($LASTEXITCODE) {throw "Windows contract tests failed"}
       - name: Verify packaged live support identity with Windows DPAPI
