@@ -1,4 +1,4 @@
-import base64,contextlib,importlib.util,io,json,unittest
+import base64,contextlib,importlib.util,io,json,subprocess,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).parents[1]
@@ -114,3 +114,71 @@ class GuiCliIntegrationTests(unittest.TestCase):
   with contextlib.redirect_stdout(out_err):
    m.terminal_billing({'available':False,'cached':False,'stale':True,'sync_error':'request_rejected'})
   self.assertIn('request_rejected',out_err.getvalue())
+
+ def test_move_idle_layout_preserves_legacy_061_panic_restart_always(self):
+  vt=m.vpn_tunnel
+  orig_current=vt.CURRENT
+  orig_layout=vt.LAYOUT
+  self.addCleanup(vt.use_layout,orig_layout)
+
+  def fake_command(args,check=True):
+   if args[:2]==['systemctl','show']:
+    return subprocess.CompletedProcess(args,0,'inactive\n','')
+   if args[:2]==['nft','-j']:
+    return subprocess.CompletedProcess(args,0,'{"nftables":[]}','')
+   return subprocess.CompletedProcess(args,0,'','')
+
+  for panic_mode in (True,False):
+   with self.subTest(panic_mode=panic_mode),tempfile.TemporaryDirectory() as td:
+    root=Path(td)
+    unit_dir=root/'systemd'
+    unit_dir.mkdir()
+    tx_file=root/'tunnel-layout-transition'
+    src_layout=vt.LEGACY._replace(
+     root=root/'legacy-etc',
+     runtime=root/'legacy-run',
+     state=root/'legacy-state.json',
+     namespace='test-evn-sf',
+     host='test-evn-sf-h',
+    )
+    dst_layout=orig_current._replace(
+     root=root/'current-etc',
+     runtime=root/'current-run',
+     state=root/'current-state.json',
+     namespace='test-evn-vpn',
+     host='test-evn-vpn-h',
+    )
+    src_layout.root.mkdir()
+    src_layout.runtime.mkdir()
+    src_layout.state.write_text('{}')
+
+    with patch.object(vt,'UNIT_DIR',unit_dir), \
+         patch.object(vt,'LAYOUT_TRANSACTION',tx_file), \
+         patch.object(vt,'LEGACY',src_layout), \
+         patch.object(vt,'CURRENT',dst_layout), \
+         patch.object(vt,'command',side_effect=fake_command), \
+         patch.object(vt.shutil,'which',return_value='/usr/bin/nft'):
+     vt.use_layout(src_layout)
+     legacy_061=(
+      vt.unit_text(src_layout,'unit',panic=panic_mode)
+      .replace('MemoryMax=512M','MemoryMax=256M')
+     )
+     (unit_dir/src_layout.unit).write_bytes(legacy_061.encode())
+     (unit_dir/src_layout.recovery).write_bytes(vt.unit_text(src_layout,'recovery').encode())
+     self.assertTrue(vt.known_unit(src_layout,'unit',legacy_061.encode()))
+
+     moved=vt.move_idle_layout(src_layout,dst_layout)
+     self.assertTrue(moved)
+     self.assertFalse((unit_dir/src_layout.unit).exists())
+     self.assertTrue((unit_dir/dst_layout.unit).exists())
+     migrated=(unit_dir/dst_layout.unit).read_text()
+     self.assertIn('MemoryMax=512M',migrated)
+     self.assertTrue(vt.known_unit(dst_layout,'unit',migrated.encode()))
+     if panic_mode:
+      self.assertIn('Restart=always',migrated)
+      self.assertIn('StartLimitIntervalSec=0',migrated)
+      self.assertIn('RestartSec=5',migrated)
+      self.assertIn('WantedBy=multi-user.target',migrated)
+     else:
+      self.assertIn('Restart=on-failure',migrated)
+      self.assertNotIn('Restart=always',migrated)

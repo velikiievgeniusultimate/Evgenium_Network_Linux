@@ -802,7 +802,9 @@ def move_idle_layout(source, target):
             continue
         if not new.exists():
             nft = shutil.which('nft') or '/usr/sbin/nft'
-            panic = role == 'unit' and old.read_bytes() == unit_text(source, role, panic=True).encode()
+            current_panic = unit_text(source, role, panic=True)
+            legacy_panic = current_panic.replace('MemoryMax=512M', 'MemoryMax=256M')
+            panic = role == 'unit' and old.read_bytes() in (current_panic.encode(), legacy_panic.encode())
             write(new, unit_text(target, role, nft, panic=panic), mode=0o644)
         for link in unit_links(old.name):
             replacement = link.with_name(new.name)
