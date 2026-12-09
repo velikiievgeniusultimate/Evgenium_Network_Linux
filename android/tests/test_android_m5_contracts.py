@@ -241,21 +241,28 @@ class TestAndroidM5Contracts(unittest.TestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr)
 
         beta = json.loads((RELEASES_ANDROID / "beta.json").read_text(encoding="utf-8"))
-        self.assertEqual(beta["version_code"], 22)
-        self.assertEqual(beta["version"], "0.2.11-beta")
+        self.assertEqual(beta["version_code"], 23)
+        self.assertEqual(beta["version"], "0.3.0")
+        self.assertEqual(beta["version_name"], "0.3.0")
         self.assertEqual(beta["channel"], "stable")
         self.assertEqual(beta["min_sdk"], 26)
+        self.assertIsInstance(beta["size"], int)
+        self.assertGreater(beta["size"], 0)
         self.assertRegex(beta["sha256"], r"^[a-f0-9]{64}$")
+        self.assertNotIn("pending_signing_key", beta)
+        self.assertIn("Evgenium-Android-0.3.0.apk", beta["url"])
 
         for fname, channel in (("stable.json", "stable"), ("experimental.json", "experimental")):
             m = json.loads((RELEASES_ANDROID / fname).read_text(encoding="utf-8"))
             self.assertEqual(m["channel"], channel)
             self.assertEqual(m["version"], "0.3.0")
+            self.assertEqual(m["version_name"], "0.3.0")
             self.assertEqual(m["version_code"], 23)
             self.assertEqual(m["min_sdk"], 26)
-            self.assertIsNone(m["size"])
-            self.assertIsNone(m["sha256"])
-            self.assertTrue(m["pending_signing_key"])
+            self.assertIsInstance(m["size"], int)
+            self.assertGreater(m["size"], 0)
+            self.assertRegex(m["sha256"], r"^[a-f0-9]{64}$")
+            self.assertNotIn("pending_signing_key", m)
             self.assertIn("Evgenium-Android-0.3.0.apk", m["url"])
 
         # Test update-manifest.py --apk mode in a temporary directory with a real byte payload
@@ -290,3 +297,199 @@ class TestAndroidM5Contracts(unittest.TestCase):
         self.assertIn("test_android_m5_contracts.py", wf)
         build_sh = (ANDROID_ROOT / "build.sh").read_text(encoding="utf-8")
         self.assertIn("Evgenium-Android-${EVG_ANDROID_VERSION:-0.3.0}.apk", build_sh)
+
+    def test_engine_and_network_access_hardening_and_jvm(self) -> None:
+        engine_src = (OVERLAY_JAVA / "Engine.java").read_text(encoding="utf-8")
+        self.assertIn('"ee-evgt-ru"', engine_src)
+        self.assertNotIn("if(!hasRanking()) { rank(); return; }", engine_src)
+        no_routes_match = re.search(r"private void noRoutes\(\)\s*\{.*?\n\s*\}", engine_src, re.S)
+        self.assertIsNotNone(no_routes_match)
+        self.assertIn("CharonVpnService.DISCONNECT_ACTION", no_routes_match.group(0))
+        candidates_match = re.search(r"private int\[\] candidates\(\)\s*throws Exception\s*\{.*?\n\s*\}", engine_src, re.S)
+        self.assertIsNotNone(candidates_match)
+        self.assertIn("new int[] {0, 3, 1, 2}", candidates_match.group(0))
+
+        # Compile NetworkAccess.java with minimal Android stubs and verify setUnderlyingNetworks deduplication.
+        from android.tests.test_android_billing import ANDROID_STUBS, ORG_JSON_STUBS
+
+        stubs = dict(ORG_JSON_STUBS)
+        stubs.update({
+            k: ANDROID_STUBS[k]
+            for k in (
+                "android/content/Context.java",
+                "android/content/Intent.java",
+                "android/content/SharedPreferences.java",
+                "android/content/pm/ApplicationInfo.java",
+                "android/content/pm/ActivityInfo.java",
+                "android/content/pm/PackageInfo.java",
+                "android/content/pm/PackageManager.java",
+                "android/content/pm/ResolveInfo.java",
+                "android/content/res/AssetManager.java",
+                "android/content/res/Configuration.java",
+                "android/content/res/Resources.java",
+                "android/graphics/Typeface.java" if "android/graphics/Typeface.java" in ANDROID_STUBS else "",
+                "android/net/Uri.java",
+                "android/util/AtomicFile.java",
+                "android/util/DisplayMetrics.java",
+                "android/util/Log.java",
+            )
+            if k
+        })
+        stubs["android/graphics/drawable/Drawable.java"] = "package android.graphics.drawable;\npublic class Drawable {}\n"
+        stubs["android/os/ParcelFileDescriptor.java"] = """\
+package android.os;
+import java.io.FileDescriptor;
+import java.io.IOException;
+public class ParcelFileDescriptor implements AutoCloseable {
+  private final FileDescriptor fd = new FileDescriptor();
+  public static ParcelFileDescriptor fromFd(int fd) throws IOException { return new ParcelFileDescriptor(); }
+  public FileDescriptor getFileDescriptor() { return fd; }
+  public void close() {}
+}
+"""
+        stubs["android/net/Network.java"] = """\
+package android.net;
+import java.io.FileDescriptor;
+import java.io.IOException;
+public class Network {
+  public final String id;
+  public Network(String id) { this.id = id; }
+  public void bindSocket(FileDescriptor fd) throws IOException {}
+  @Override public boolean equals(Object o) { return o instanceof Network && id.equals(((Network) o).id); }
+  @Override public int hashCode() { return id.hashCode(); }
+}
+"""
+        stubs["android/net/NetworkCapabilities.java"] = """\
+package android.net;
+public class NetworkCapabilities {
+  public static final int TRANSPORT_VPN = 4, TRANSPORT_WIFI = 1, TRANSPORT_CELLULAR = 0, TRANSPORT_ETHERNET = 3;
+  public static final int NET_CAPABILITY_INTERNET = 12, NET_CAPABILITY_NOT_RESTRICTED = 13, NET_CAPABILITY_VALIDATED = 16;
+  private final int transport;
+  public NetworkCapabilities(int transport) { this.transport = transport; }
+  public boolean hasTransport(int t) { return t == transport; }
+  public boolean hasCapability(int c) { return c == NET_CAPABILITY_INTERNET || c == NET_CAPABILITY_NOT_RESTRICTED || c == NET_CAPABILITY_VALIDATED; }
+}
+"""
+        stubs["android/net/LinkAddress.java"] = """\
+package android.net;
+import java.net.InetAddress;
+public class LinkAddress {
+  public InetAddress getAddress() { return null; }
+  public int getPrefixLength() { return 0; }
+}
+"""
+        stubs["android/net/LinkProperties.java"] = """\
+package android.net;
+import java.util.*;
+public class LinkProperties {
+  public List<LinkAddress> getLinkAddresses() { return Collections.emptyList(); }
+}
+"""
+        stubs["android/net/ConnectivityManager.java"] = """\
+package android.net;
+public class ConnectivityManager {
+  public Network active;
+  public Network[] networks = new Network[0];
+  public java.util.Map<Network, NetworkCapabilities> caps = new java.util.HashMap<>();
+  public Network getActiveNetwork() { return active; }
+  public Network[] getAllNetworks() { return networks; }
+  public NetworkCapabilities getNetworkCapabilities(Network n) { return caps.get(n); }
+  public LinkProperties getLinkProperties(Network n) { return null; }
+}
+"""
+        stubs["android/net/VpnService.java"] = """\
+package android.net;
+import android.content.Context;
+public class VpnService extends Context {
+  public int setUnderlyingCalls;
+  public Network[] lastNetworks;
+  public ConnectivityManager cm;
+  @Override public <T> T getSystemService(Class<T> c) {
+    if (c == ConnectivityManager.class) return c.cast(cm);
+    return null;
+  }
+  public boolean setUnderlyingNetworks(Network[] networks) {
+    setUnderlyingCalls++;
+    lastNetworks = networks;
+    return true;
+  }
+}
+"""
+        driver = """\
+package org.strongswan.android.evgenium;
+import android.net.*;
+public final class NetworkAccessDriver {
+  public static void main(String[] args) {
+    ConnectivityManager cm = new ConnectivityManager();
+    Network wifi = new Network("wifi1");
+    Network cell = new Network("cell1");
+    cm.active = wifi;
+    cm.networks = new Network[] {wifi};
+    cm.caps.put(wifi, new NetworkCapabilities(NetworkCapabilities.TRANSPORT_WIFI));
+
+    VpnService svc1 = new VpnService();
+    svc1.cm = cm;
+    for (int i = 0; i < 10; i++) {
+      if (!NetworkAccess.bind(svc1, 10 + i)) throw new AssertionError("bind failed");
+    }
+    if (svc1.setUnderlyingCalls != 1) {
+      throw new AssertionError("expected 1 setUnderlyingNetworks call, got " + svc1.setUnderlyingCalls);
+    }
+
+    cm.active = cell;
+    cm.networks = new Network[] {cell};
+    cm.caps.put(cell, new NetworkCapabilities(NetworkCapabilities.TRANSPORT_CELLULAR));
+    if (!NetworkAccess.bind(svc1, 20)) throw new AssertionError("bind cell failed");
+    if (svc1.setUnderlyingCalls != 2) {
+      throw new AssertionError("expected 2nd call on network change, got " + svc1.setUnderlyingCalls);
+    }
+
+    VpnService svc2 = new VpnService();
+    svc2.cm = cm;
+    if (!NetworkAccess.bind(svc2, 21)) throw new AssertionError("bind svc2 failed");
+    if (svc2.setUnderlyingCalls != 1) {
+      throw new AssertionError("expected 1 call on new VpnService, got " + svc2.setUnderlyingCalls);
+    }
+    System.out.println("NETWORK_ACCESS_OK");
+  }
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="evg_net_javac_") as tmp:
+            tmp_path = Path(tmp)
+            src_root = tmp_path / "src"
+            java_files = []
+            for rel, content in stubs.items():
+                p = src_root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+                java_files.append(str(p))
+            drv = src_root / "org/strongswan/android/evgenium/NetworkAccessDriver.java"
+            drv.parent.mkdir(parents=True, exist_ok=True)
+            drv.write_text(driver, encoding="utf-8")
+            java_files.append(str(drv))
+            creds_stub = src_root / "org/strongswan/android/evgenium/Credentials.java"
+            creds_stub.write_text(
+                "package org.strongswan.android.evgenium;\nimport java.io.*;\npublic final class Credentials {\n  public static byte[] read(InputStream in, int max) throws IOException { return in.readAllBytes(); }\n}\n",
+                encoding="utf-8",
+            )
+            java_files.append(str(creds_stub))
+            java_files.append(str(OVERLAY_JAVA / "UpdatePolicy.java"))
+            java_files.append(str(OVERLAY_JAVA / "ExclusionPolicy.java"))
+            java_files.append(str(OVERLAY_JAVA / "NetworkAccess.java"))
+            classes = tmp_path / "classes"
+            classes.mkdir()
+            cp_c = subprocess.run(
+                ["javac", "-encoding", "UTF-8", "-d", str(classes), *java_files],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(cp_c.returncode, 0, f"javac failed:\n{cp_c.stderr}")
+            cp_r = subprocess.run(
+                ["java", "-cp", str(classes), "org.strongswan.android.evgenium.NetworkAccessDriver"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(cp_r.returncode, 0, f"java failed:\n{cp_r.stdout}\n{cp_r.stderr}")
+            self.assertIn("NETWORK_ACCESS_OK", cp_r.stdout)

@@ -103,7 +103,7 @@ def allocate_address(data):
     raise PermissionError('address_pool_full')
 
 
-def sync(data):
+def sync(data, allowed_accounts=None):
     """Restore only enabled database peers and remove unknown/revoked peers.
 
     Must run while the issuer accounts lock is held. Configuration grants this
@@ -112,7 +112,9 @@ def sync(data):
     cfg = config()
     wanted = {}
     addresses = set()
-    for account in data.values():
+    for account_id, account in data.items():
+        if allowed_accounts is not None and account_id not in allowed_accounts:
+            continue
         for record in account.get('devices', {}).values():
             if record.get('type') != 'wireguard':
                 continue

@@ -350,9 +350,13 @@ def full_namespace(address):
         command(['ip','link','add',FULL_HOST,'type','veth','peer','name',FULL_PEER])
         command(['ip','link','set',FULL_PEER,'netns',NS])
     command(['ip','addr','replace','172.29.247.1/30','dev',FULL_HOST])
-    command(['ip','link','set',FULL_HOST,'mtu','1280','up'])
+    command(['ip','link','set',FULL_HOST,'mtu','1400','up'])
+    command(['ip','link','set',FULL_HOST,'txqueuelen','4096'],check=False)
+    command(['tc','qdisc','replace','dev',FULL_HOST,'root','fq'],check=False)
     inside(['ip','addr','replace','172.29.247.2/30','dev',FULL_PEER])
-    inside(['ip','link','set',FULL_PEER,'mtu','1280','up'])
+    inside(['ip','link','set',FULL_PEER,'mtu','1400','up'])
+    inside(['ip','link','set',FULL_PEER,'txqueuelen','4096'],check=False)
+    inside(['tc','qdisc','replace','dev',FULL_PEER,'root','fq'],check=False)
     inside(['sysctl','-qw','net.ipv4.conf.all.forwarding=1','net.ipv4.conf.all.rp_filter=0'])
     # StrongSwan's catch-all route must not capture replies to the host-facing interface.
     inside(['ip','rule','del','priority','90','to',FULL_NET,'lookup','main'],check=False)
@@ -376,7 +380,7 @@ table netdev evn_full_wire {{
   ip daddr {address} udp dport {ACTIVE['port']} accept
   ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
   ip daddr 195.209.211.163 tcp dport {{ 24579, 24583 }} accept
-  ip daddr {address} tcp dport 8443 accept
+  ip daddr {{ {', '.join(dict.fromkeys((SERVER, address)))} }} tcp dport 8443 accept
  }}
 }}'''
     inside(['nft','-c','-f','-'],data=rules)
@@ -579,7 +583,7 @@ ExecStopPost=/usr/local/sbin/vpnctl {prefix}-tunnel-cleanup
 TimeoutStopSec=20
 KillMode=mixed
 UMask=0077
-MemoryMax=256M
+MemoryMax=512M
 Restart=on-failure
 RestartSec=3
 '''
@@ -629,10 +633,17 @@ def unit_text(layout, role, nft='/usr/bin/nft', *, panic=False):
 
 def known_unit(layout, role, data):
     if role == 'unit':
+        current = unit_text(layout, role)
+        current_panic = unit_text(layout, role, panic=True)
+        legacy = current.replace('MemoryMax=512M', 'MemoryMax=256M')
+        legacy_panic = current_panic.replace('MemoryMax=512M', 'MemoryMax=256M')
         return data in (
-            unit_text(layout, role).encode(),
-            unit_text(layout, role, panic=True).encode(),
-            (unit_text(layout, role) + BOOT_TARGET).encode(),  # 0.6.1
+            current.encode(),
+            current_panic.encode(),
+            (current + BOOT_TARGET).encode(),
+            legacy.encode(),
+            legacy_panic.encode(),
+            (legacy + BOOT_TARGET).encode(),  # 0.6.1 / 0.5.8
         )
     binaries = ('/usr/bin/nft', '/usr/sbin/nft', '/sbin/nft', shutil.which('nft'))
     return any(data == unit_text(layout, role, nft).encode() for nft in binaries if nft)
@@ -1035,7 +1046,7 @@ def status():
     token_info = token_status()
     return {'phase': 'off', 'message': ('Токен сохранён. Нажмите «Подключить».' if token_info['has_token'] else 'Введите и подтвердите токен клиента.'),
             'progress': 0, 'active': False, **public, 'running': running, 'panic':panic_enabled(),
-            **token_info, **device_status(), 'routes':route_choices(), 'isolated': False, 'full_device': policy is None or not policy.inclusive(policy.load()), 'guard': full_guard_active(), 'protocol': 'IKEv2 → Эстония'}
+            **token_info, **device_status(), 'billing': billing_status(), 'routes':route_choices(), 'isolated': False, 'full_device': policy is None or not policy.inclusive(policy.load()), 'guard': full_guard_active(), 'protocol': 'IKEv2 → Эстония'}
 
 
 @contextlib.contextmanager
@@ -1134,6 +1145,12 @@ def setup_network():
     # Per-interface forwarding avoids ip_forward's global defaults reset.
     (Path('/proc/sys/net/ipv4/conf')/HOST/'forwarding').write_text('1\n')
     uplink.write_text('1\n')
+    avail = Path('/proc/sys/net/ipv4/tcp_available_congestion_control')
+    if avail.is_file() and 'bbr' in avail.read_text().split():
+        inside(['sysctl','-qw','net.ipv4.tcp_congestion_control=bbr'],check=False)
+    command(['ip','link','set',HOST,'txqueuelen','4096'],check=False)
+    inside(['ip','link','set',PEER,'txqueuelen','4096'],check=False)
+    inside(['tc','qdisc','replace','dev',PEER,'root','fq'],check=False)
 
 
 def cleanup():
@@ -1238,6 +1255,10 @@ def enroll():
             command(['openssl', 'verify', '-purpose', 'sslclient', '-CAfile', ROOT/'ca.pem', ROOT/'client.pem'])
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             ctx.load_cert_chain(str(ROOT/'client.pem'), str(ROOT/'client-key.pem'))
+            billing_data = reply.get('billing') if isinstance(reply.get('billing'), dict) else profile.get('billing')
+            if isinstance(billing_data, dict):
+                with contextlib.suppress(OSError, ValueError, TypeError):
+                    _cache_billing(billing_data)
             route = physical_route()
             fingerprint = hashlib.sha256(json.dumps({key: route.get(key) for key in ('dev', 'gateway', 'prefsrc')}, sort_keys=True).encode()).hexdigest()
             write(ROOT/'profile.json', json.dumps({**profile, 'endpoint': address, 'physical_network': fingerprint}))
@@ -1265,6 +1286,7 @@ def daemon_configs(identity, address):
 }}
 charon-systemd {{ journal {{ default = 0; ike = 1 }} }}
 ''')
+    esp_proposals = 'aes256gcm16,chacha20poly1305' if platform.machine().lower() in ('x86_64', 'amd64') else 'chacha20poly1305'
     # Absolute credentials are local to this device, not shared by the account token.
     write(ROOT/'connection.conf', f'''connections {{
  {LAYOUT.ike} {{
@@ -1285,7 +1307,8 @@ charon-systemd {{ journal {{ default = 0; ike = 1 }} }}
     local_ts = dynamic
     remote_ts = 0.0.0.0/0
     reqid = {REQID}
-    esp_proposals = chacha20poly1305
+    esp_proposals = {esp_proposals}
+    replay_window = 1024
     dpd_action = clear
     start_action = none
    }}
@@ -1307,7 +1330,7 @@ secrets {{ private-client {{ file = {ROOT}/client-key.pem }} }}
   ip daddr {address} udp dport {ACTIVE['port']} accept
   ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
   ip daddr 195.209.211.163 tcp dport {{ 24579, 24583 }} accept
-  meta skuid 0 ip daddr {address} tcp dport 8443 accept
+  meta skuid 0 ip daddr {{ {', '.join(dict.fromkeys((SERVER, address)))} }} tcp dport 8443 accept
   meta nfproto ipv4 ipsec out reqid {REQID} accept
  }}
  chain forward {{ type filter hook forward priority -10; policy drop; }}
@@ -1398,6 +1421,71 @@ def download(size=1048576):
             'elapsed_ms': round(elapsed*1000), 'integrity': True, 'limited_sample': True}
 
 
+def _billing_cache_path():
+    return ROOT / 'billing.json'
+
+
+def _read_billing_cache():
+    path = _billing_cache_path()
+    if path.is_symlink() or not token_status()['has_token']:
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    if 'tariff' in data or 'vpn_allowed' in data:
+        clean = {k: v for k, v in data.items() if k not in ('token', 'available', 'cached')}
+        sync_error = str(data.get('sync_error') or '')
+        stale = bool(data.get('stale') or sync_error)
+        return {**clean, 'available': True, 'cached': True, 'stale': stale, 'sync_error': sync_error}
+    sync_error = data.get('sync_error')
+    if isinstance(sync_error, str) and sync_error:
+        return {'available': False, 'cached': False, 'stale': True, 'sync_error': sync_error}
+    return {}
+
+
+def _cache_billing(billing):
+    if not isinstance(billing, dict) or ('tariff' not in billing and 'vpn_allowed' not in billing):
+        return None
+    record = {k: v for k, v in billing.items() if k not in ('token', 'stale', 'sync_error', 'available', 'cached')}
+    record['fetched_at'] = int(time.time())
+    write(_billing_cache_path(), json.dumps(record, ensure_ascii=False))
+    return {**record, 'available': True, 'cached': False, 'stale': False, 'sync_error': ''}
+
+
+def billing_status(refresh=False):
+    if not refresh:
+        return _read_billing_cache()
+    if not token_status()['has_token']:
+        raise ValueError('Сначала подтвердите токен клиента.')
+    if not (ROOT / 'device').exists():
+        write(ROOT / 'device', secrets.token_hex(16))
+    payload = {'token': (ROOT / 'token').read_text().strip(), 'device': (ROOT / 'device').read_text().strip()}
+    try:
+        with namespace() if Path('/run/netns/' + NS).exists() else contextlib.nullcontext():
+            reply = tls_request(SERVER, '/billing', payload, timeout=5)
+        if not isinstance(reply, dict) or reply.get('ok') is not True or not isinstance(reply.get('billing'), dict):
+            raise ValueError('invalid_billing')
+        cached = _cache_billing(reply['billing'])
+        if cached is None:
+            raise ValueError('invalid_billing')
+        return cached
+    except RuntimeError:
+        sync_error = 'request_rejected'
+    except (OSError, ssl.SSLError, ValueError, KeyError, http.client.HTTPException):
+        sync_error = 'unavailable'
+    existing = _read_billing_cache()
+    if existing.get('available') or 'tariff' in existing or 'vpn_allowed' in existing:
+        clean = {k: v for k, v in existing.items() if k not in ('available', 'cached', 'token')}
+        record = {**clean, 'stale': True, 'sync_error': sync_error}
+        write(_billing_cache_path(), json.dumps(record, ensure_ascii=False))
+        return {**clean, 'available': True, 'cached': True, 'stale': True, 'sync_error': sync_error}
+    write(_billing_cache_path(), json.dumps({'stale': True, 'sync_error': sync_error, 'fetched_at': int(time.time())}, ensure_ascii=False))
+    return {'available': False, 'cached': False, 'stale': True, 'sync_error': sync_error}
+
+
 def device_status():
     try:
         info=json.loads((ROOT/'device-info.json').read_text())
@@ -1422,9 +1510,15 @@ def sync_device_name(name=None):
     try:
         with namespace() if Path('/run/netns/'+NS).exists() else contextlib.nullcontext():
             reply=tls_request(SERVER,'/device',payload,timeout=5)
+        if isinstance(reply,dict) and isinstance(reply.get('billing'),dict):
+            with contextlib.suppress(OSError,ValueError,TypeError):
+                _cache_billing(reply['billing'])
         value=reply['device'];number=int(value['number'])
         if not isinstance(value['name'],str) or not 1<=len(value['name'])<=64 or number<1:raise ValueError('invalid_device_metadata')
         info={'name':value['name'],'number':number,'pending':False,'sync_error':False}
+        if isinstance(value,dict) and isinstance(value.get('billing'),dict) and not (isinstance(reply,dict) and isinstance(reply.get('billing'),dict)):
+            with contextlib.suppress(OSError,ValueError,TypeError):
+                _cache_billing(value['billing'])
     except (OSError,RuntimeError,ValueError,KeyError,http.client.HTTPException):
         info['sync_error']=True
     write(ROOT/'device-info.json',json.dumps(info,ensure_ascii=False))
@@ -1452,7 +1546,7 @@ def save_token(token):
     if command(['systemctl', 'is-active', '--quiet', UNIT], check=False).returncode == 0:
         raise RuntimeError('Сначала отключите VPN-туннель перед сменой токена.')
     # A different account needs its own device credentials. Never reuse its certificate.
-    for name in ('device-info.json', 'device', 'client-key.pem', 'client.pem', 'profile.json', 'request.pem',
+    for name in ('device-info.json', 'device', 'billing.json', 'client-key.pem', 'client.pem', 'profile.json', 'request.pem',
                  'private/client-key.pem', 'x509/client.pem', 'ranking.json', 'recalibrate', 'events.json', 'support-preview.json'):
         (ROOT/name).unlink(missing_ok=True)
     write(ROOT/'token', token)

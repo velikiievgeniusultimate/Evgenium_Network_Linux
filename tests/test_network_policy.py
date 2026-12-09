@@ -78,3 +78,17 @@ class PolicyTests(unittest.TestCase):
  def test_unknown_ui_action_rejected(self):
   payload=base64.urlsafe_b64encode(json.dumps({'action':'profile_activate','path':'/etc/shadow'}).encode()).decode()
   with self.assertRaises(m.VPNError):m.cmd_ui_action({},payload)
+ def test_policy_tun_mtu_and_tunnel_x86_crypto_defaults(self):
+  cfg=p.config(p.defaults())
+  tun=next(i for i in cfg['inbounds'] if i.get('tag')=='tun')
+  self.assertEqual(tun['settings']['mtu'],1400)
+  with tempfile.TemporaryDirectory() as d,patch.object(m.vpn_tunnel,'ROOT',Path(d)),patch.object(m.vpn_tunnel,'RUNTIME',Path(d)/'run'),patch.object(m.vpn_tunnel,'inside'),patch.object(m.vpn_tunnel.platform,'machine',return_value='x86_64'):
+   m.vpn_tunnel.daemon_configs('device-'+'a'*24,'195.209.211.163')
+   conn=(Path(d)/'connection.conf').read_text()
+   self.assertIn('esp_proposals = aes256gcm16,chacha20poly1305',conn)
+   self.assertIn('replay_window = 1024',conn)
+  with tempfile.TemporaryDirectory() as d,patch.object(m.vpn_tunnel,'ROOT',Path(d)),patch.object(m.vpn_tunnel,'RUNTIME',Path(d)/'run'),patch.object(m.vpn_tunnel,'inside'),patch.object(m.vpn_tunnel.platform,'machine',return_value='riscv64'):
+   m.vpn_tunnel.daemon_configs('device-'+'a'*24,'195.209.211.163')
+   conn=(Path(d)/'connection.conf').read_text()
+   self.assertIn('esp_proposals = chacha20poly1305',conn)
+   self.assertIn('replay_window = 1024',conn)

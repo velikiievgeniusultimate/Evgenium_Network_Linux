@@ -305,12 +305,47 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (ValueError, TypeError, OSError):
             self.reply(503, {'ok': False, 'error': 'enrollment_unavailable'})
 
+    def billing_status(self):
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 256 or self.headers.get('Transfer-Encoding'):
+                raise ValueError('size')
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict) or set(body) != {'token', 'device'}:
+                raise ValueError('body')
+            token, device = body.get('token'), body.get('device')
+            if not isinstance(token, str) or not isinstance(device, str):
+                raise ValueError('body')
+            raw = json.dumps({'operation': 'billing-status', 'token': token, 'device': device}, separators=(',', ':')).encode() + b'\n'
+            if len(raw) > 512:
+                raise ValueError('size')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as issuer:
+                issuer.settimeout(15)
+                issuer.connect('/run/evgenium-enrollment/issuer.sock')
+                issuer.sendall(raw)
+                with issuer.makefile('rb') as stream:
+                    reply = json.loads(stream.readline(20001))
+            if reply.get('ok'):
+                self.reply(200, reply)
+            elif reply.get('error') in ('invalid_token_or_device', 'invalid_token', 'device_disabled'):
+                self.reply(401, {'ok': False, 'error': 'invalid_token_or_device'})
+            else:
+                self.reply(400, {'ok': False, 'error': reply.get('error', 'invalid_request')})
+        except (ValueError, TypeError):
+            self.reply(400, {'ok': False, 'error': 'invalid_request'})
+        except OSError:
+            self.reply(503, {'ok': False, 'error': 'billing_unavailable'})
+
     def do_POST(self):
         if getattr(self.server, 'enrollment', False) and self.path in ('/enroll','/device'):
             self.enroll('device' if self.path=='/device' else 'enroll'); return
+        if getattr(self.server, 'enrollment', False) and self.path in ('/billing', '/billing/status'):
+            self.billing_status(); return
         # Enrollment never turns report/upload APIs into anonymous endpoints.
         if not self.connection.getpeercert(binary_form=True):
             self.reply(403, {'accepted': False}); return
+        if self.path in ('/billing', '/billing/status'):
+            self.billing_status(); return
         if not Path('/etc/evgenium-diagnostics-enabled').exists():
             self.reply(403, {}); return
         try:
@@ -347,8 +382,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
     daemon_threads = True
-    slots = threading.BoundedSemaphore(8)
+    slots = threading.BoundedSemaphore(64)
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
             self.shutdown_request(request)
@@ -386,7 +422,13 @@ if __name__ == '__main__':
     context.load_cert_chain(str(Path(args.pki_dir)/'server.pem') if args.pki_dir else '/etc/swanctl/x509/starfive.pem', str(Path(args.pki_dir)/'server-key.pem') if args.pki_dir else '/etc/swanctl/private/starfive.pem')
     context.verify_mode = ssl.CERT_OPTIONAL if args.enrollment else ssl.CERT_REQUIRED
     context.load_verify_locations(str(Path(args.pki_dir)/'ca.pem') if args.pki_dir else '/etc/swanctl/x509ca/starfive-ca.pem')
-    context.load_verify_locations(str(Path(args.pki_dir)/'devices.pem') if args.pki_dir else '/etc/swanctl/x509crl/devices.pem')
+    if args.pki_dir:
+        perm_crl = Path(args.pki_dir)/'devices-permanent.pem'
+        crl_file = perm_crl if perm_crl.exists() else Path(args.pki_dir)/'devices.pem'
+    else:
+        perm_crl = Path('/var/lib/evgenium-enrollment/devices-permanent.pem')
+        crl_file = perm_crl if perm_crl.exists() else Path('/etc/swanctl/x509crl/devices.pem')
+    context.load_verify_locations(str(crl_file))
     context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
     server.context = context
     def retention_worker():

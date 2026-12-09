@@ -1,0 +1,6 @@
+{
+  "linkrs": {
+    "ip": "10.203.90.10",
+    "public_key": "REPLACE_WITH_LINKRS_PROBE_PUBLIC_KEY"
+  }
+}

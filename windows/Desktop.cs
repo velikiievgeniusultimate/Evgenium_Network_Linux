@@ -1,11 +1,13 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -52,6 +54,11 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
  private CheckBox showBase;
  private CheckBox blueStacksRussia;
  private TextBlock russiaStatus;
+ private Border billingAlertBorder,billingCardBorder;
+ private TextBlock billingAlertTitle,billingAlertDetail,billingTariff,billingRemaining,billingDates,billingMonth;
+ private UniformGrid billingWeekdays,billingCalendar;
+ private WrapPanel billingLegend;
+ private Button billingRefresh;
  private static readonly Brush Bg=BrushOf("#141217"),Surface=BrushOf("#211c24"),Accent=BrushOf("#ff586d"),Muted=BrushOf("#baa8af"),Main=BrushOf("#fff1e9"),BorderBrushColor=BrushOf("#48303c");
  public EvgeniumDesktop(){
   Title="EvgeniumVPN";Width=1040;Height=740;MinWidth=860;MinHeight=580;Background=Bg;Foreground=Main;FontFamily=new FontFamily("Segoe UI");FontSize=13;WindowStartupLocation=WindowStartupLocation.CenterScreen;
@@ -94,7 +101,7 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
  public void Navigate(int index){
   page=index;bool previous=Refreshing;Refreshing=true;
   try{
-   cards.Children.Clear();deviceCard=null;statusText=null;connectionTitle=null;tokenInput=null;nameInput=null;tokenHint=null;tokenSave=null;deviceSave=null;route=null;toggle=null;resultText=null;exceptions=null;baseRules=null;blueStacksRussia=null;russiaStatus=null;updateStatus=null;updateBar=null;
+   cards.Children.Clear();deviceCard=null;statusText=null;connectionTitle=null;tokenInput=null;nameInput=null;tokenHint=null;tokenSave=null;deviceSave=null;route=null;toggle=null;resultText=null;exceptions=null;baseRules=null;blueStacksRussia=null;russiaStatus=null;updateStatus=null;updateBar=null;billingAlertBorder=null;billingCardBorder=null;billingAlertTitle=null;billingAlertDetail=null;billingTariff=null;billingRemaining=null;billingDates=null;billingMonth=null;billingWeekdays=null;billingCalendar=null;billingLegend=null;billingRefresh=null;
    for(int i=0;i<navButtons.Count;i++){bool selected=i==page;navButtons[i].Background=selected?BrushOf("#3a202d"):Brushes.Transparent;((Border)navButtons[i].Tag).Background=selected?Accent:BrushOf("#302330");}
    pageTitle.Text=new[]{"Ваш VPN","Исключения приложений","Сайты и IP","Исключения портов","DNS","Открыть порт"}[page];breadcrumb.Text="EVGENIUMVPN  /  "+new[]{"ПОДКЛЮЧЕНИЕ","ПРИЛОЖЕНИЯ","САЙТЫ И IP","ПОРТЫ","DNS","ВХОДЯЩИЕ ПОДКЛЮЧЕНИЯ"}[page];
    statusText=Text("",13);statusText.Foreground=Muted;Card("").Children.Add(statusText);
@@ -102,12 +109,47 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   }finally{Refreshing=previous;}
   if(Operation!=null)Send("refresh",null);
  }
+ private StackPanel LegendItem(string bgHex,string borderHex,string label){
+  var row=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,14,4)};
+  row.Children.Add(new Border{Width=12,Height=12,CornerRadius=new CornerRadius(2),Background=BrushOf(bgHex),BorderBrush=BrushOf(borderHex),BorderThickness=new Thickness(1),VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,6,0)});
+  var txt=Text(label,11);txt.Foreground=Muted;row.Children.Add(txt);
+  return row;
+ }
  private void BuildVpn(){
+  var alert=Card("");
+  billingAlertBorder=(Border)VisualTreeHelper.GetParent(alert);
+  billingAlertBorder.Name="billingAlertBorder";
+  billingAlertBorder.Visibility=Visibility.Collapsed;
+  billingAlertTitle=Text("",15);billingAlertTitle.FontWeight=FontWeights.SemiBold;alert.Children.Add(billingAlertTitle);
+  billingAlertDetail=Text("",13);billingAlertDetail.Margin=new Thickness(0,6,0,0);alert.Children.Add(billingAlertDetail);
   deviceCard=Card("Ваше устройство");deviceName=Text("",16);deviceName.FontWeight=FontWeights.SemiBold;nameInput=Input("Имя устройства");nameInput.Text=TextOf(snapshot,"device_name");nameInput.MaxLength=64;
   var nameField=new Grid();nameField.Children.Add(deviceName);nameField.Children.Add(nameInput);deviceSave=Button(editingName?"Сохранить":"Изменить имя",()=>{if(editingName)Send("rename",new{name=nameInput.Text});else{editingName=true;nameInput.Text=deviceName.Text;ApplySnapshot();nameInput.Focus();}},false);deviceCard.Children.Add(Pair(nameField,deviceSave));
   var connect=Card("");connectionTitle=Text("VPN отключён",22);connectionTitle.FontWeight=FontWeights.SemiBold;connect.Children.Add(connectionTitle);var path=Text("Компьютер → HSVDS → Эстония",13);path.Foreground=Muted;path.Margin=new Thickness(0,10,0,20);connect.Children.Add(path);
   toggle=Button("Подключить",()=>Send("toggle",null),true);toggle.MinWidth=160;connect.Children.Add(Actions(toggle,Button("Восстановить",()=>Send("repair",null),false)));
   var help=Text("Весь трафик идёт через VPN, кроме включённых исключений. При обрыве защищённые подключения блокируются. «Восстановить» проверяет DNS и доступ из Windows и может выключить неработающий локальный прокси на время подключения.",13);help.Foreground=Muted;help.Margin=new Thickness(0,10,0,0);connect.Children.Add(help);
+  var bill=Card("Тариф и календарь");
+  billingCardBorder=(Border)VisualTreeHelper.GetParent(bill);
+  billingCardBorder.Name="billingCardBorder";
+  billingTariff=Text("",14);billingTariff.FontWeight=FontWeights.SemiBold;bill.Children.Add(billingTariff);
+  billingRemaining=Text("",13);billingRemaining.Margin=new Thickness(0,4,0,0);bill.Children.Add(billingRemaining);
+  billingDates=Text("",12);billingDates.Foreground=Muted;billingDates.Margin=new Thickness(0,4,0,10);bill.Children.Add(billingDates);
+  billingMonth=Text("",13);billingMonth.FontWeight=FontWeights.SemiBold;billingMonth.Margin=new Thickness(0,0,0,6);bill.Children.Add(billingMonth);
+  billingWeekdays=new UniformGrid{Columns=7,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,0,2)};
+  string[] wd=new[]{"Пн","Вт","Ср","Чт","Пт","Сб","Вс"};
+  for(int i=0;i<wd.Length;i++){
+   billingWeekdays.Children.Add(new Border{Width=34,Margin=new Thickness(2),Child=new TextBlock{Text=wd[i],FontSize=11,Foreground=Muted,HorizontalAlignment=HorizontalAlignment.Center,TextWrapping=TextWrapping.Wrap}});
+  }
+  bill.Children.Add(billingWeekdays);
+  billingCalendar=new UniformGrid{Columns=7,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,0,10)};
+  bill.Children.Add(billingCalendar);
+  billingLegend=new WrapPanel{Margin=new Thickness(0,0,0,10)};
+  billingLegend.Children.Add(LegendItem("#1f3b2e","#3c8c67","Оплачен / безлимит"));
+  billingLegend.Children.Add(LegendItem("#3d2d18","#d99b38","Месяц просрочки"));
+  billingLegend.Children.Add(LegendItem("#1a161d","#342832","Неактивен"));
+  bill.Children.Add(billingLegend);
+  billingRefresh=Button("Обновить статус",()=>Send("billing-refresh",null),false);
+  billingRefresh.Name="billingRefreshButton";
+  bill.Children.Add(Actions(billingRefresh));
   var token=Card("Токен клиента");tokenInput=Input("Токен клиента");tokenInput.MaxLength=48;tokenHint=Text("Токен сохранён на этом устройстве",13);tokenHint.Foreground=Muted;
   var tokenField=new Grid();tokenField.Children.Add(tokenInput);tokenField.Children.Add(tokenHint);tokenSave=Button("Подтвердить",()=>{if(!TokenEditing&&BoolOf(snapshot,"has_token"))Send("token-edit",null);else Send("token-save",new{token=tokenInput.Text});},false);token.Children.Add(Pair(tokenField,tokenSave));
   var routes=Card("Маршрут");route=new ComboBox();Accessible(route,"Маршрут VPN");route.SelectionChanged+=(s,e)=>{if(!Refreshing&&route.SelectedItem is RouteItem)Send("route",new{value=((RouteItem)route.SelectedItem).ID});};routes.Children.Add(route);
@@ -207,6 +249,9 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
  private static Dictionary<string,object> Map(object v){return v as Dictionary<string,object>??new Dictionary<string,object>();}
  private static string TextOf(Dictionary<string,object> v,string k,string fallback=""){object x;return v.TryGetValue(k,out x)&&x!=null?Convert.ToString(x):fallback;}
  private static bool BoolOf(Dictionary<string,object> v,string k){object x;return v.TryGetValue(k,out x)&&x is bool&&(bool)x;}
+ private static bool BoolOr(Dictionary<string,object> v,string k,bool fallback){object x;return v.TryGetValue(k,out x)&&x is bool?(bool)x:fallback;}
+ private static int? NullableIntOf(Dictionary<string,object> v,string k){object x;if(!v.TryGetValue(k,out x)||x==null)return null;try{return Convert.ToInt32(x,CultureInfo.InvariantCulture);}catch{return null;}}
+ private static int IntOf(Dictionary<string,object> v,string k,int fallback){int? n=NullableIntOf(v,k);return n.HasValue?n.Value:fallback;}
  private static void ShowElement(UIElement element,bool visible){if(element!=null)element.Visibility=visible?Visibility.Visible:Visibility.Collapsed;}
  public void SetSnapshot(string text){snapshot=Map(json.DeserializeObject(text));policy=Map(snapshot.ContainsKey("policy")?snapshot["policy"]:null);bool previous=Refreshing;Refreshing=true;try{ApplySnapshot();}finally{Refreshing=previous;}}
  private void ApplySnapshot(){
@@ -222,6 +267,123 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   if(page!=0||connectionTitle==null)return;
   connectionTitle.Text=connected?"Подключено через Эстонию":active?"Подключение и восстановление…":"VPN отключён";connectionTitle.Foreground=connected?BrushOf("#a6d8c2"):Main;toggle.Content=active||BoolOf(engine,"protected")?"Отключить":"Подключить";
   bool saved=BoolOf(snapshot,"has_token");ShowElement((UIElement)VisualTreeHelper.GetParent(deviceCard),saved);deviceName.Text=TextOf(snapshot,"device_name","Имя появится после ввода токена");ShowElement(deviceName,!editingName);ShowElement(nameInput,editingName);deviceSave.Content=editingName?"Сохранить":"Изменить имя";
+  var billing=Map(snapshot.ContainsKey("billing")?snapshot["billing"]:null);
+  bool hasBilling=billing.Count>0;
+  bool accessEnabled=hasBilling?BoolOr(billing,"access_enabled",true):true;
+  bool vpnAllowed=hasBilling?BoolOr(billing,"vpn_allowed",true):true;
+  bool unpaidNotice=hasBilling&&BoolOr(billing,"unpaid_notice",false);
+  string billingStatus=TextOf(billing,"status","");
+  toggle.IsEnabled=active||BoolOf(engine,"protected")||!hasBilling||vpnAllowed;
+  if(billingAlertBorder!=null){
+   bool showAlert=saved&&hasBilling&&(!accessEnabled||!vpnAllowed||unpaidNotice);
+   ShowElement(billingAlertBorder,showAlert);
+   if(showAlert){
+    if(!accessEnabled||billingStatus=="disabled_by_admin"){
+     billingAlertBorder.Background=BrushOf("#341a22");
+     billingAlertBorder.BorderBrush=Accent;
+     billingAlertTitle.Text="Доступ к VPN отключён администратором";
+     billingAlertTitle.Foreground=BrushOf("#ffad9e");
+     string detail="Переключатель доступа выключен администратором. Подключение временно заблокировано.";
+     if(unpaidNotice){
+      string notice=TextOf(billing,"unpaid_text","Текущий месяц не оплачен");
+      if(notice=="")notice="Текущий месяц не оплачен";
+      detail=detail+"\n"+notice;
+     }
+     billingAlertDetail.Text=detail;
+    }else if(!vpnAllowed){
+     billingAlertBorder.Background=BrushOf("#341a22");
+     billingAlertBorder.BorderBrush=Accent;
+     billingAlertTitle.Text=billingStatus=="suspended_unpaid"?"Доступ приостановлен: период просрочки истёк":"Доступ приостановлен по тарифу";
+     billingAlertTitle.Foreground=BrushOf("#ffad9e");
+     billingAlertDetail.Text=billingStatus=="suspended_unpaid"?"Льготный период оплаты (period expired) завершился. Обратитесь к администратору для продления.":"Текущий день неактивен в календаре тарифа (period expired). Обратитесь к администратору для продления.";
+    }else{
+     billingAlertBorder.Background=BrushOf("#352718");
+     billingAlertBorder.BorderBrush=BrushOf("#d99b38");
+     string notice=TextOf(billing,"unpaid_text","Текущий месяц не оплачен");
+     if(notice=="")notice="Текущий месяц не оплачен";
+     billingAlertTitle.Text=notice;
+     billingAlertTitle.Foreground=BrushOf("#ffd996");
+     billingAlertDetail.Text="VPN продолжает работать в течение льготного месяца просрочки (в долг). После отметки оплаты администратором уведомление исчезнет.";
+    }
+   }
+  }
+  if(billingCardBorder!=null){
+   ShowElement(billingCardBorder,saved);
+   if(saved){
+    ShowElement(billingWeekdays,hasBilling);
+    ShowElement(billingLegend,hasBilling);
+    if(!hasBilling){
+     billingTariff.Text="Данные тарифа ещё не загружены";
+     billingRemaining.Text="Нажмите «Обновить статус», чтобы загрузить тариф и календарь.";
+     ShowElement(billingDates,false);
+     ShowElement(billingMonth,false);
+     billingCalendar.Children.Clear();
+    }else{
+     string tariff=TextOf(billing,"tariff","infinite");
+     string fallbackTariff=tariff=="custom"?"Нестандартный":tariff=="standard"?"Стандартный":"Бесконечный";
+     string tariffLabel=TextOf(billing,"tariff_label",fallbackTariff);
+     if(tariffLabel=="")tariffLabel=fallbackTariff;
+     billingTariff.Text="Тариф: "+tariffLabel;
+     int? rem=NullableIntOf(billing,"remaining_days");
+     billingRemaining.Text=(tariff=="infinite"||!rem.HasValue)?"Осталось дней: \u221E":"Осталось дней: "+rem.Value.ToString(CultureInfo.InvariantCulture);
+     var dateParts=new List<string>();
+     string paidUntil=TextOf(billing,"paid_until","");
+     string graceUntil=TextOf(billing,"grace_until","");
+     string nextPayment=TextOf(billing,"next_payment_date","");
+     if(paidUntil!="")dateParts.Add("Оплачено до: "+paidUntil);
+     if(graceUntil!="")dateParts.Add("Льготный период до: "+graceUntil);
+     if(nextPayment!=""&&nextPayment!=paidUntil)dateParts.Add("Следующая оплата: "+nextPayment);
+     billingDates.Text=String.Join(" · ",dateParts.ToArray());
+     ShowElement(billingDates,dateParts.Count>0);
+     string todayStr=TextOf(billing,"today","");
+     var cal=Map(billing.ContainsKey("calendar")?billing["calendar"]:null);
+     int calYear=IntOf(cal,"year",0);
+     int calMonth=IntOf(cal,"month",0);
+     object[] calDays=cal.ContainsKey("days")?AsArray(cal["days"]):new object[0];
+     string[] monthNames=new[]{"","Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"};
+     if(calYear>=1&&calYear<=9999&&calMonth>=1&&calMonth<=12){
+      billingMonth.Text=monthNames[calMonth]+" "+calYear.ToString(CultureInfo.InvariantCulture);
+      ShowElement(billingMonth,true);
+     }else{
+      billingMonth.Text="";
+      ShowElement(billingMonth,false);
+     }
+     billingCalendar.Children.Clear();
+     if(calYear>=1&&calYear<=9999&&calMonth>=1&&calMonth<=12){
+      var firstDay=new DateTime(calYear,calMonth,1);
+      int offset=((int)firstDay.DayOfWeek+6)%7;
+      for(int i=0;i<offset;i++){
+       billingCalendar.Children.Add(new Border{Width=34,Height=30,Margin=new Thickness(2),Background=Brushes.Transparent});
+      }
+     }
+     foreach(var item in calDays){
+      var day=Map(item);
+      string dateStr=TextOf(day,"date","");
+      string dayState=TextOf(day,"state","off");
+      string dayLabel=dateStr;
+      if(dateStr.Length>=10){
+       int parsedDay;
+       if(Int32.TryParse(dateStr.Substring(8,2),NumberStyles.Integer,CultureInfo.InvariantCulture,out parsedDay))dayLabel=parsedDay.ToString(CultureInfo.InvariantCulture);
+      }
+      Brush tileBg=BrushOf("#1a161d");
+      Brush tileBorder=BrushOf("#342832");
+      Brush tileFg=Muted;
+      if(dayState=="paid"||dayState=="infinite"){tileBg=BrushOf("#1f3b2e");tileBorder=BrushOf("#3c8c67");tileFg=BrushOf("#d9f7e8");}
+      else if(dayState=="grace"){tileBg=BrushOf("#3d2d18");tileBorder=BrushOf("#d99b38");tileFg=BrushOf("#ffe6b3");}
+      bool isToday=(todayStr!=""&&dateStr==todayStr);
+      if(isToday)tileBorder=Main;
+      var tile=new Border{
+       Width=34,Height=30,Margin=new Thickness(2),CornerRadius=new CornerRadius(4),
+       Background=tileBg,BorderBrush=tileBorder,
+       BorderThickness=new Thickness(isToday?2:1),
+       ToolTip=dateStr!=""?(dateStr+" ("+dayState+")"):null,
+       Child=new TextBlock{Text=dayLabel,FontSize=11,FontWeight=isToday?FontWeights.Bold:FontWeights.Normal,Foreground=tileFg,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap}
+      };
+      billingCalendar.Children.Add(tile);
+     }
+    }
+   }
+  }
   if(!saved&&snapshot.ContainsKey("has_token"))TokenEditing=true;ShowElement(tokenInput,TokenEditing||!saved);ShowElement(tokenHint,saved&&!TokenEditing);tokenSave.Content=saved&&!TokenEditing?"Изменить":"Подтвердить";
   if(snapshot.ContainsKey("routes")){
    string selected=TextOf(policy,"route","auto");string key=selected+json.Serialize(snapshot["routes"]);

@@ -1,0 +1,10 @@
+{
+  "linkrs": {
+    "port": 24547,
+    "address": "10.203.120.1",
+    "listen": 24628,
+    "key": "/etc/evgenium-link/probe-keys/linkrs",
+    "ip": "10.203.90.10",
+    "public_key": "REPLACE_WITH_LINKRS_PROBE_PUBLIC_KEY"
+  }
+}

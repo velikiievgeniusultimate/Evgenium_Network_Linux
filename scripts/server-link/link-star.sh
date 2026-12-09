@@ -16,7 +16,7 @@ start)
  ip link set evg-wg netns evg-link
  mode=$(cat /var/lib/evgenium-link/mode 2>/dev/null || echo direct)
  case "$mode" in
-  hy|tcp|direct) ;;
+  linkrs|gre|hy|tcp|direct|home|reality|xhttp|evgt|xhttpcf) ;;
   *) exit 2;;
  esac
  ip netns exec evg-link "$wg" set evg-wg private-key /etc/evgenium-link/private.key listen-port 24444 peer "$(cat /etc/evgenium-link/peer.key)" allowed-ips 0.0.0.0/0 persistent-keepalive 25

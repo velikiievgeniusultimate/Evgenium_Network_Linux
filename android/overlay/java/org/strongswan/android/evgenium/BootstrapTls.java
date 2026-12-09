@@ -37,7 +37,7 @@ final class BootstrapTls {
     }
   }
   org.json.JSONObject post(String path, org.json.JSONObject body) throws Exception {
-    if (!"/enroll".equals(path) && !"/device".equals(path))
+    if (!"/enroll".equals(path) && !"/device".equals(path) && !"/billing".equals(path))
       throw new IOException("bootstrap_path");
     byte[] payload = body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     try (SSLSocket socket = (SSLSocket) connect(Credentials.RU, 8443)) {

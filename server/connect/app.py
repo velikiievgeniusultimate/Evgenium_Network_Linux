@@ -70,6 +70,85 @@ def safe_profile(result, device, endpoint):
                 allowed_ips=['0.0.0.0/0', '::/0'])
 
 
+_DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}\Z')
+_VALID_TARIFFS = {'infinite', 'custom', 'standard'}
+_VALID_STATUSES = {
+    'active_infinite', 'active_custom', 'active_paid', 'grace_unpaid',
+    'suspended_calendar', 'suspended_unpaid', 'disabled_by_admin',
+}
+_VALID_DAY_STATES = {'paid', 'grace', 'off', 'infinite'}
+
+
+def safe_billing(raw):
+    """Whitelist and validate billing payload returned to client apps."""
+    if not isinstance(raw, dict) or raw.get('schema') != 1:
+        raise ValueError('invalid_billing')
+    if raw.get('timezone') != 'Europe/Moscow':
+        raise ValueError('invalid_billing')
+    today = raw.get('today')
+    if not isinstance(today, str) or not _DATE_RE.fullmatch(today):
+        raise ValueError('invalid_billing')
+    tariff = raw.get('tariff')
+    tariff_label = raw.get('tariff_label')
+    status = raw.get('status')
+    if tariff not in _VALID_TARIFFS or status not in _VALID_STATUSES:
+        raise ValueError('invalid_billing')
+    if not isinstance(tariff_label, str) or not 1 <= len(tariff_label) <= 40 or any(ord(c) < 32 for c in tariff_label):
+        raise ValueError('invalid_billing')
+    for flag in ('access_enabled', 'vpn_allowed', 'in_grace', 'unpaid_notice'):
+        if not isinstance(raw.get(flag), bool):
+            raise ValueError('invalid_billing')
+    unpaid_text = raw.get('unpaid_text', '')
+    if not isinstance(unpaid_text, str) or len(unpaid_text) > 120 or any(ord(c) < 32 for c in unpaid_text):
+        raise ValueError('invalid_billing')
+    remaining_days = raw.get('remaining_days')
+    if remaining_days is not None and (type(remaining_days) is not int or not 0 <= remaining_days <= 36500):
+        raise ValueError('invalid_billing')
+    opt_dates = {}
+    for key in ('paid_until', 'grace_until', 'next_payment_date'):
+        val = raw.get(key)
+        if val is not None and (not isinstance(val, str) or not _DATE_RE.fullmatch(val)):
+            raise ValueError('invalid_billing')
+        opt_dates[key] = val
+    cal = raw.get('calendar')
+    if not isinstance(cal, dict) or type(cal.get('year')) is not int or type(cal.get('month')) is not int:
+        raise ValueError('invalid_billing')
+    if not (2020 <= cal['year'] <= 2100 and 1 <= cal['month'] <= 12):
+        raise ValueError('invalid_billing')
+    days_raw = cal.get('days')
+    if not isinstance(days_raw, list) or not 28 <= len(days_raw) <= 31:
+        raise ValueError('invalid_billing')
+    days_clean = []
+    for item in days_raw:
+        if not isinstance(item, dict):
+            raise ValueError('invalid_billing')
+        d_str = item.get('date')
+        d_state = item.get('state')
+        if not isinstance(d_str, str) or not _DATE_RE.fullmatch(d_str) or d_state not in _VALID_DAY_STATES:
+            raise ValueError('invalid_billing')
+        days_clean.append({'date': d_str, 'state': d_state})
+    return {
+        'schema': 1,
+        'timezone': 'Europe/Moscow',
+        'today': today,
+        'tariff': tariff,
+        'tariff_label': tariff_label,
+        'access_enabled': raw['access_enabled'],
+        'vpn_allowed': raw['vpn_allowed'],
+        'status': status,
+        'in_grace': raw['in_grace'],
+        'unpaid_notice': raw['unpaid_notice'],
+        'unpaid_text': unpaid_text,
+        'remaining_days': remaining_days,
+        **opt_dates,
+        'calendar': {
+            'year': cal['year'],
+            'month': cal['month'],
+            'days': days_clean,
+        },
+    }
+
+
 def create_app(config=None, issuer_call=None):
     cfg = config or json.loads(Path(os.environ.get('EVG_CONNECT_CONFIG', '/etc/evgenium-connect/config.json')).read_text())
     app = Flask(__name__, root_path=str(Path(__file__).resolve().parent))
@@ -216,7 +295,42 @@ def create_app(config=None, issuer_call=None):
             profile = safe_profile(result, device, cfg.get('endpoint', '195.209.211.163:51820'))
         except (ValueError, TypeError, KeyError):
             abort(503)
-        return jsonify(ok=True, profile=profile)
+        payload = {'ok': True, 'profile': profile}
+        if 'billing' in result and result['billing'] is not None:
+            try:
+                payload['billing'] = safe_billing(result['billing'])
+            except (ValueError, TypeError, KeyError):
+                abort(503)
+        return jsonify(payload)
+
+    @app.post('/api/billing')
+    @app.post('/api/billing/status')
+    def billing_status():
+        limited('billing', cfg.get('billing_limit', 60), 900, cfg.get('billing_global_limit', 600))
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or set(body) != {'token', 'device'}:
+            abort(400)
+        token, device = body.get('token'), body.get('device')
+        if not isinstance(token, str) or not TOKEN.fullmatch(token) or not isinstance(device, str) or not DEVICE.fullmatch(device):
+            abort(400)
+        try:
+            result = issuer_call(dict(operation='billing-status', token=token, device=device))
+        except (OSError, ValueError, TypeError):
+            abort(503)
+        if not isinstance(result, dict):
+            abort(503)
+        if not result.get('ok'):
+            error = result.get('error')
+            if error in ('token_invalid', 'invalid_token', 'invalid_token_or_device', 'unauthorized', 'token_disabled', 'account_disabled', 'device_disabled'):
+                abort(401)
+            if error in ('too_many_attempts', 'rate_limited'):
+                abort(429)
+            abort(503)
+        try:
+            b = safe_billing(result.get('billing'))
+        except (ValueError, TypeError, KeyError):
+            abort(503)
+        return jsonify(ok=True, billing=b)
 
     @app.post('/api/report')
     def report():

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
 import java.net.*;
@@ -19,6 +20,82 @@ public final class Credentials {
   public static final String ALIAS = "evgenium-device-v2";
   public static final String RU = "195.209.211.163", EE = "38.180.164.67";
   public static final String PORTAL = "connect.velikiievgenius.com";
+  private static final String PREF_BILLING_JSON = "billing_json";
+  private static final String PREF_BILLING_AT = "billing_updated_ms";
+  private static final Object BILLING_LOCK = new Object();
+
+  public static final class CalendarDay {
+    public final String date;
+    public final String state;
+    public CalendarDay(String date, String state) {
+      this.date = date;
+      this.state = state;
+    }
+  }
+
+  public static final class Billing {
+    public final int schema;
+    public final String timezone;
+    public final String today;
+    public final String tariff;
+    public final String tariffLabel;
+    public final boolean accessEnabled;
+    public final boolean vpnAllowed;
+    public final String status;
+    public final boolean inGrace;
+    public final boolean unpaidNotice;
+    public final String unpaidText;
+    public final Integer remainingDays;
+    public final String paidUntil;
+    public final String graceUntil;
+    public final String nextPaymentDate;
+    public final int calendarYear;
+    public final int calendarMonth;
+    public final List<CalendarDay> calendarDays;
+    public final String rawJson;
+
+    public Billing(int schema, String timezone, String today, String tariff, String tariffLabel,
+        boolean accessEnabled, boolean vpnAllowed, String status, boolean inGrace,
+        boolean unpaidNotice, String unpaidText, Integer remainingDays, String paidUntil,
+        String graceUntil, String nextPaymentDate, int calendarYear, int calendarMonth,
+        List<CalendarDay> calendarDays, String rawJson) {
+      this.schema = schema;
+      this.timezone = timezone;
+      this.today = today;
+      this.tariff = tariff;
+      this.tariffLabel = tariffLabel;
+      this.accessEnabled = accessEnabled;
+      this.vpnAllowed = vpnAllowed;
+      this.status = status;
+      this.inGrace = inGrace;
+      this.unpaidNotice = unpaidNotice;
+      this.unpaidText = unpaidText;
+      this.remainingDays = remainingDays;
+      this.paidUntil = paidUntil;
+      this.graceUntil = graceUntil;
+      this.nextPaymentDate = nextPaymentDate;
+      this.calendarYear = calendarYear;
+      this.calendarMonth = calendarMonth;
+      this.calendarDays = calendarDays;
+      this.rawJson = rawJson;
+    }
+  }
+
+  interface BillingTransport {
+    JSONObject primary(Context c, JSONObject body) throws Exception;
+    JSONObject portal(Context c, JSONObject body) throws Exception;
+  }
+
+  private static final BillingTransport DEFAULT_BILLING_TRANSPORT = new BillingTransport() {
+    @Override
+    public JSONObject primary(Context c, JSONObject body) throws Exception {
+      return request(c, RU, "/billing", body, false);
+    }
+    @Override
+    public JSONObject portal(Context c, JSONObject body) throws Exception {
+      return portalRequest(c, "/api/billing", body);
+    }
+  };
   public static KeyStore store() throws Exception {
     KeyStore s = KeyStore.getInstance("AndroidKeyStore");
     s.load(null);
@@ -88,7 +165,8 @@ return ctx;
 }
 public static JSONObject request(
     Context c, String host, String path, JSONObject body, boolean client) throws Exception {
-  if (!client && RU.equals(host) && ("/enroll".equals(path) || "/device".equals(path)))
+  if (!client && RU.equals(host)
+      && ("/enroll".equals(path) || "/device".equals(path) || "/billing".equals(path)))
     return new BootstrapTls(c, tls(c, false).getSocketFactory()).post(path, body);
   HttpsURLConnection conn =
       (HttpsURLConnection) new URL("https://" + host + ":8443" + path).openConnection();
@@ -153,7 +231,8 @@ private static String extractSessionCookie(List<String> cookies) {
   return null;
 }
 private static JSONObject portalRequest(Context c, String path, JSONObject body) throws Exception {
-  if (!"/api/ikev2/enroll".equals(path) && !"/api/ikev2/device".equals(path))
+  if (!"/api/ikev2/enroll".equals(path) && !"/api/ikev2/device".equals(path)
+      && !"/api/billing".equals(path))
     throw new IOException("portal_path");
   String sid;
   String csrf;
@@ -229,7 +308,13 @@ public static synchronized void enroll(Context c, String token) throws Exception
             .build());
     gen.generateKeyPair();
     // A lost hardware key is a new device, never a replacement key for an old identity.
-    c.getSharedPreferences("evgenium", 0).edit().remove("device-v2").commit();
+    synchronized (BILLING_LOCK) {
+      c.getSharedPreferences("evgenium", 0).edit()
+          .remove("device-v2")
+          .remove(PREF_BILLING_JSON)
+          .remove(PREF_BILLING_AT)
+          .commit();
+    }
   }
   String device = c.getSharedPreferences("evgenium", 0).getString("device-v2", null);
   if (device == null) {
@@ -287,6 +372,12 @@ public static synchronized void enroll(Context c, String token) throws Exception
   p.put("sealed_token", Base64.encodeToString(sealToken(token), Base64.NO_WRAP));
   writeProfile(c, p);
   new File(c.getFilesDir(), "token.sealed").delete(); // migrated legacy storage
+  JSONObject embeddedBilling = response.isNull("billing") ? null : response.optJSONObject("billing");
+  if (embeddedBilling != null && parseBilling(embeddedBilling.toString()) != null) {
+    cacheBilling(c, embeddedBilling);
+  } else if (!previousIdentity.equals(p.getString("identity"))) {
+    clearBillingCache(c);
+  }
   if (!previousIdentity.isEmpty() && !previousIdentity.equals(p.getString("identity"))) {
     // Do not attribute the previous account's pending diagnostics to the new account.
     for (String name : new String[] {"support-preview.json", "support-preview.json.bak",
@@ -354,7 +445,209 @@ public static synchronized String rename(Context c, String name) throws Exceptio
   JSONObject p = profile(c);
   p.put("device_name", actual);
   writeProfile(c, p);
+  JSONObject embeddedBilling = response.isNull("billing") ? null : response.optJSONObject("billing");
+  if (embeddedBilling != null && parseBilling(embeddedBilling.toString()) != null) {
+    cacheBilling(c, embeddedBilling);
+  }
   return actual;
+}
+private static String optNullableString(JSONObject obj, String key) {
+  if (obj == null || !obj.has(key) || obj.isNull(key))
+    return "";
+  String val = obj.optString(key, "");
+  return "null".equals(val) ? "" : val;
+}
+public static Billing parseBilling(String json) {
+  if (json == null || json.trim().isEmpty())
+    return null;
+  try {
+    JSONObject obj = new JSONObject(json);
+    if (obj.has("billing")) {
+      if (obj.isNull("billing"))
+        return null;
+      JSONObject inner = obj.optJSONObject("billing");
+      if (inner == null)
+        return null;
+      obj = inner;
+    }
+    int schema = obj.optInt("schema", 1);
+    if (schema != 1)
+      return null;
+    String tariff = optNullableString(obj, "tariff");
+    String status = optNullableString(obj, "status");
+    if (tariff.isEmpty() || status.isEmpty())
+      return null;
+    String timezone = optNullableString(obj, "timezone");
+    String today = optNullableString(obj, "today");
+    String tariffLabel = optNullableString(obj, "tariff_label");
+    boolean accessEnabled = obj.optBoolean("access_enabled", true);
+    boolean vpnAllowed = obj.optBoolean("vpn_allowed", true);
+    boolean inGrace = obj.optBoolean("in_grace", false);
+    boolean unpaidNotice = obj.optBoolean("unpaid_notice", false);
+    String unpaidText = optNullableString(obj, "unpaid_text");
+    Integer remainingDays = (!obj.has("remaining_days") || obj.isNull("remaining_days"))
+        ? null
+        : Integer.valueOf(obj.optInt("remaining_days", 0));
+    String paidUntil = optNullableString(obj, "paid_until");
+    String graceUntil = optNullableString(obj, "grace_until");
+    String nextPaymentDate = optNullableString(obj, "next_payment_date");
+    int calYear = 0;
+    int calMonth = 0;
+    List<CalendarDay> days = new ArrayList<>();
+    JSONObject cal = obj.isNull("calendar") ? null : obj.optJSONObject("calendar");
+    if (cal != null) {
+      calYear = cal.optInt("year", 0);
+      calMonth = cal.optInt("month", 0);
+      JSONArray arr = cal.isNull("days") ? null : cal.optJSONArray("days");
+      if (arr != null) {
+        for (int i = 0; i < arr.length(); i++) {
+          JSONObject d = arr.optJSONObject(i);
+          if (d == null)
+            continue;
+          String dateStr = optNullableString(d, "date");
+          String stateStr = optNullableString(d, "state");
+          if (!dateStr.isEmpty())
+            days.add(new CalendarDay(dateStr, stateStr));
+        }
+      }
+    }
+    return new Billing(schema, timezone, today, tariff, tariffLabel, accessEnabled, vpnAllowed,
+        status, inGrace, unpaidNotice, unpaidText, remainingDays, paidUntil, graceUntil,
+        nextPaymentDate, calYear, calMonth, Collections.unmodifiableList(days), obj.toString());
+  } catch (Exception ignored) {
+    return null;
+  }
+}
+public static Billing cachedBilling(Context c) {
+  if (c == null)
+    return null;
+  String raw;
+  synchronized (BILLING_LOCK) {
+    raw = c.getSharedPreferences("evgenium", 0).getString(PREF_BILLING_JSON, null);
+  }
+  return parseBilling(raw);
+}
+private static Billing cacheBilling(Context c, JSONObject billingObj) {
+  if (c == null || billingObj == null)
+    return null;
+  Billing parsed = parseBilling(billingObj.toString());
+  if (parsed == null)
+    return null;
+  synchronized (BILLING_LOCK) {
+    c.getSharedPreferences("evgenium", 0).edit()
+        .putString(PREF_BILLING_JSON, parsed.rawJson)
+        .putLong(PREF_BILLING_AT, System.currentTimeMillis())
+        .commit();
+  }
+  return parsed;
+}
+public static void clearBillingCache(Context c) {
+  if (c == null)
+    return;
+  synchronized (BILLING_LOCK) {
+    c.getSharedPreferences("evgenium", 0).edit()
+        .remove(PREF_BILLING_JSON)
+        .remove(PREF_BILLING_AT)
+        .commit();
+  }
+}
+private static boolean identityAndDeviceMatch(Context c, String identityBefore, String deviceBefore) {
+  String deviceNow = c.getSharedPreferences("evgenium", 0).getString("device-v2", null);
+  String identityNow = "";
+  try {
+    identityNow = profile(c).optString("identity", "");
+  } catch (Exception ignored) {
+  }
+  return Objects.equals(identityBefore, identityNow) && Objects.equals(deviceBefore, deviceNow);
+}
+private static void clearBillingCacheIfMatching(Context c, String identityBefore, String deviceBefore) {
+  synchronized (BILLING_LOCK) {
+    if (identityAndDeviceMatch(c, identityBefore, deviceBefore)) {
+      c.getSharedPreferences("evgenium", 0).edit()
+          .remove(PREF_BILLING_JSON)
+          .remove(PREF_BILLING_AT)
+          .commit();
+    }
+  }
+}
+public static Billing billing(Context c, boolean refresh) throws Exception {
+  if (c == null)
+    return null;
+  if (!refresh) {
+    Billing cached = cachedBilling(c);
+    if (cached != null)
+      return cached;
+  }
+  String device = c.getSharedPreferences("evgenium", 0).getString("device-v2", null);
+  if (device == null || !device.matches("[a-f0-9]{32}"))
+    return null;
+  String tok = token(c);
+  return billing(c, refresh, tok, DEFAULT_BILLING_TRANSPORT);
+}
+static Billing billing(
+    Context c, boolean refresh, String tok, BillingTransport transport) throws Exception {
+  if (c == null)
+    return null;
+  if (!refresh) {
+    Billing cached = cachedBilling(c);
+    if (cached != null)
+      return cached;
+  }
+  String device = c.getSharedPreferences("evgenium", 0).getString("device-v2", null);
+  if (device == null || !device.matches("[a-f0-9]{32}") || tok == null || tok.isEmpty())
+    return null;
+  String identityBefore = "";
+  try {
+    identityBefore = profile(c).optString("identity", "");
+  } catch (Exception ignored) {
+  }
+  final String deviceBefore = device;
+  JSONObject body = new JSONObject().put("token", tok).put("device", device);
+  JSONObject response;
+  try {
+    response = transport.primary(c, body);
+  } catch (IOException primaryError) {
+    if (!isPortalFallbackEligible(primaryError)) {
+      clearBillingCacheIfMatching(c, identityBefore, deviceBefore);
+      throw primaryError;
+    }
+    android.util.Log.w("Evgenium", "billing_primary_failed_" + primaryError.getClass().getSimpleName());
+    try {
+      response = transport.portal(c, body);
+    } catch (IOException portalError) {
+      if (!isPortalFallbackEligible(portalError)) {
+        clearBillingCacheIfMatching(c, identityBefore, deviceBefore);
+        throw portalError;
+      }
+      android.util.Log.w("Evgenium", "billing_refresh_failed_" + portalError.getClass().getSimpleName());
+      return cachedBilling(c);
+    } catch (Exception portalErr) {
+      android.util.Log.w("Evgenium", "billing_refresh_failed_" + portalErr.getClass().getSimpleName());
+      return cachedBilling(c);
+    }
+  } catch (Exception primaryErr) {
+    android.util.Log.w("Evgenium", "billing_refresh_failed_" + primaryErr.getClass().getSimpleName());
+    return cachedBilling(c);
+  }
+  if (response == null || !response.optBoolean("ok")) {
+    clearBillingCacheIfMatching(c, identityBefore, deviceBefore);
+    throw new IOException("billing_rejected");
+  }
+  JSONObject billingObj = response.isNull("billing") ? null : response.optJSONObject("billing");
+  Billing parsed = billingObj == null ? null : parseBilling(billingObj.toString());
+  if (parsed == null) {
+    android.util.Log.w("Evgenium", "billing_parse_failed");
+    return cachedBilling(c);
+  }
+  synchronized (BILLING_LOCK) {
+    if (identityAndDeviceMatch(c, identityBefore, deviceBefore)) {
+      c.getSharedPreferences("evgenium", 0).edit()
+          .putString(PREF_BILLING_JSON, parsed.rawJson)
+          .putLong(PREF_BILLING_AT, System.currentTimeMillis())
+          .commit();
+    }
+  }
+  return parsed;
 }
 public static byte[] read(InputStream in, int limit) throws IOException {
   ByteArrayOutputStream out = new ByteArrayOutputStream();

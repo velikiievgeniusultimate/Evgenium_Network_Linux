@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStartPre=+/usr/local/libexec/evgenium-tunnel-rs-firewall open
-ExecStart=/usr/local/libexec/evgenium-tunnel-rs --mode server --listen 0.0.0.0:24583 --remote 127.0.0.1:4500 --cert /etc/swanctl/x509/starfive.pem --key /etc/swanctl/private/starfive.pem --ca /etc/swanctl/x509ca/starfive-ca.pem --metrics 127.0.0.1:24597
+ExecStart=/usr/local/libexec/evgenium-tunnel-rs --mode server --listen 0.0.0.0:24583 --remote 127.0.0.1:4500 --cert /etc/swanctl/x509/starfive.pem --key /etc/swanctl/private/starfive.pem --ca /etc/swanctl/x509ca/starfive-ca.pem --crl /etc/swanctl/x509crl/runtime-crl.pem --metrics 127.0.0.1:24597
 ExecStopPost=+/usr/local/libexec/evgenium-tunnel-rs-firewall close
 Restart=on-failure
 RestartSec=3

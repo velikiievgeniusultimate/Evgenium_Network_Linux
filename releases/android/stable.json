@@ -5,10 +5,8 @@
   "version_name": "0.3.0",
   "version_code": 23,
   "min_sdk": 26,
-  "size": null,
-  "sha256": null,
+  "size": 33231623,
+  "sha256": "bb38208008f993fc8926a68e834de840efeb070ddc43276bc9871bb744b4dcf9",
   "url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.3.0/Evgenium-Android-0.3.0.apk",
-  "sources": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.3.0/Evgenium-Android-0.3.0-sources.tar.gz",
-  "pending_signing_key": true,
-  "signing_note": "Awaiting release.p12 matching 2cc051f3ec0950ac29a3e86772449e9d8492fed078e323768d25facb397f9aee to build and sign Evgenium-Android-0.3.0.apk"
+  "sources": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.3.0/Evgenium-Android-0.3.0-sources.tar.gz"
 }

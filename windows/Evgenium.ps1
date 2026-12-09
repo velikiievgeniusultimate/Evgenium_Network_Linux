@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $global:EvgeniumExitCode = 0
-$script:Version = '0.3.0'
+$script:Version = '0.3.1'
 $script:OperationMessage = ''
 $global:EvgeniumInstallerStarted = $false
 $script:GuiPumpActive = $false
@@ -20,6 +20,7 @@ $script:EngineService = 'EvgeniumNetworkEngine'
 $script:EngineData = Join-Path (Join-Path $env:ProgramData 'EvgeniumNetwork') $script:Sid
 $script:PolicyPath = Join-Path $script:Data 'policy.json'
 $script:OptionsPath = Join-Path $script:Data 'options.json'
+$script:BillingPath = Join-Path $script:Data 'billing.json'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Add-Type -AssemblyName System.Security
 
@@ -85,6 +86,176 @@ function Seal([string]$Value) {
 }
 function Unseal([string]$Value) {
     return [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($Value), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+function Get-EvgProp($Object, [string]$Name, $Default = $null) {
+    if ($null -eq $Object) { return $Default }
+    if ($Object -is [Collections.IDictionary]) {
+        if ($Object.Contains($Name)) { return $Object[$Name] }
+        return $Default
+    }
+    if ($Object.PSObject -and $Object.PSObject.Properties[$Name]) {
+        return $Object.$Name
+    }
+    return $Default
+}
+function Read-HttpErrorDetail($Exception) {
+    $detail = @{ status = 0; error = ''; message = ''; billing = $null; raw = '' }
+    $errorInfo = $Exception
+    while ($errorInfo -and $errorInfo -isnot [Net.WebException]) { $errorInfo = $errorInfo.InnerException }
+    if ($errorInfo -and $errorInfo.Response) {
+        $response = $errorInfo.Response
+        try {
+            if ($response -is [Net.HttpWebResponse]) { $detail.status = [int]$response.StatusCode }
+            try {
+                $stream = $response.GetResponseStream()
+                if ($null -ne $stream) {
+                    $reader = New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8, $true)
+                    try { $detail.raw = $reader.ReadToEnd() }
+                    finally { $reader.Dispose() }
+                }
+            } catch {}
+            if ($detail.raw) {
+                try {
+                    $parsed = $detail.raw | ConvertFrom-Json
+                    if ($parsed) {
+                        foreach ($key in @('error', 'code', 'reason')) {
+                            $val = [string](Get-EvgProp $parsed $key '')
+                            if ($val) { $detail.error = $val; break }
+                        }
+                        $detail.message = [string](Get-EvgProp $parsed 'message' '')
+                        $detail.billing = Get-EvgProp $parsed 'billing' $null
+                    }
+                } catch {}
+            }
+        } finally {
+            $response.Dispose()
+        }
+    }
+    return $detail
+}
+function Clear-BillingCache {
+    if (Test-Path -LiteralPath $script:BillingPath) {
+        Assert-NoReparse $script:BillingPath
+        Remove-Item -LiteralPath $script:BillingPath -Force
+    }
+}
+function Save-BillingCache([string]$Device, $Billing) {
+    if ($null -eq $Billing) {
+        Clear-BillingCache
+        return
+    }
+    Assert-NoReparse $script:Data
+    Protect-Directory $script:Data
+    Assert-NoReparse $script:BillingPath
+    $payload = @{
+        schema     = 1
+        device     = $Device
+        fetched_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        billing    = $Billing
+    }
+    $temporary = Join-Path $script:Data ([Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temporary, ($payload | ConvertTo-Json -Depth 10 -Compress), (New-Object Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $temporary -Destination $script:BillingPath -Force
+    } finally {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+    }
+}
+function Get-CachedBilling($State = $null) {
+    if ($null -eq $State) { $State = Read-State }
+    $tok = Get-EvgProp $State 'token' ''
+    $dev = [string](Get-EvgProp $State 'device' '')
+    if (!$tok -or !$dev) {
+        Clear-BillingCache
+        return $null
+    }
+    if (!(Test-Path -LiteralPath $script:BillingPath)) { return $null }
+    Assert-NoReparse $script:BillingPath
+    try {
+        $cached = Get-Content -LiteralPath $script:BillingPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (!$cached) { return $null }
+        $cachedDevice = [string](Get-EvgProp $cached 'device' '')
+        $billing = Get-EvgProp $cached 'billing' $null
+        if ($cachedDevice -cne $dev -or $null -eq $billing) {
+            Clear-BillingCache
+            return $null
+        }
+        if ($null -eq (Get-EvgProp $billing 'tariff' $null) -and $null -eq (Get-EvgProp $billing 'status' $null)) {
+            return $null
+        }
+        return $billing
+    } catch {
+        return $null
+    }
+}
+function Get-BillingCacheAge($State = $null) {
+    if ($null -eq $State) { $State = Read-State }
+    $dev = [string](Get-EvgProp $State 'device' '')
+    if (!$dev -or !(Test-Path -LiteralPath $script:BillingPath)) { return [long]::MaxValue }
+    Assert-NoReparse $script:BillingPath
+    try {
+        $cached = Get-Content -LiteralPath $script:BillingPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (!$cached -or ([string](Get-EvgProp $cached 'device' '')) -cne $dev) { return [long]::MaxValue }
+        if ($null -eq (Get-EvgProp $cached 'billing' $null)) { return [long]::MaxValue }
+        $fetchedAt = [long](Get-EvgProp $cached 'fetched_at' 0)
+        if ($fetchedAt -le 0) { return [long]::MaxValue }
+        return [Math]::Max([long]0, ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $fetchedAt))
+    } catch {
+        return [long]::MaxValue
+    }
+}
+function Request-BillingStatus([string]$Token, [string]$Device, [string]$ApiBase = $script:Api) {
+    if (!$Token -or !$Device) { return $null }
+    if ($ApiBase) { $script:Api = $ApiBase }
+    $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+    $csrf = Get-EvgSessionCsrf $session
+    $bodyJson = (@{ token = $Token; device = $Device } | ConvertTo-Json -Compress)
+    $reply = Invoke-EvgApiJson $session '/api/billing' 10 $csrf ([Text.Encoding]::UTF8.GetBytes($bodyJson))
+    if (!$reply -or !(Get-EvgProp $reply 'ok' $false)) { throw 'Сервер отклонил запрос статуса тарифа.' }
+    $billing = Get-EvgProp $reply 'billing' $null
+    if ($null -eq $billing) { throw 'Сервер не вернул данные тарифа.' }
+    return $billing
+}
+function Get-BillingStatus([switch]$Force) {
+    $state = Read-State
+    if (!$state.token -or !$state.device) {
+        Clear-BillingCache
+        return $null
+    }
+    if (!$Force) {
+        $cached = Get-CachedBilling $state
+        if ($null -ne $cached -and (Get-BillingCacheAge $state) -lt 60) {
+            return $cached
+        }
+    }
+    $tokenPlain = $null
+    try {
+        $tokenPlain = Unseal $state.token
+        $billing = Request-BillingStatus $tokenPlain $state.device $script:Api
+        Save-BillingCache $state.device $billing
+        return $billing
+    } catch {
+        $detail = Read-HttpErrorDetail $_.Exception
+        if ($detail.billing) { Save-BillingCache $state.device $detail.billing }
+        if ($detail.status -eq 401) { throw 'Токен недействителен или доступ отозван. Проверьте токен.' }
+        if ($detail.status -eq 429) { throw 'Слишком много попыток. Подождите несколько минут.' }
+        if ($detail.status -eq 403) {
+            $errCode = ([string]$detail.error).ToLowerInvariant()
+            if ($errCode -in @('billing_disabled', 'disabled_by_admin', 'access_disabled')) {
+                throw 'Доступ к VPN отключён администратором.'
+            }
+            if ($errCode -in @('tariff_expired', 'suspended_calendar', 'suspended_unpaid', 'billing_suspended')) {
+                throw 'Срок действия тарифа истёк. Доступ к VPN приостановлен.'
+            }
+            if ($errCode -eq 'request_rejected') {
+                throw 'Сервер отклонил запрос сессии. Повторите попытку.'
+            }
+            throw 'Доступ к VPN ограничен сервером. Проверьте статус тарифа.'
+        }
+        throw
+    } finally {
+        $tokenPlain = $null
+    }
 }
 function Invoke-ZapretCleanup {
     $root=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'EvgeniumNetwork'
@@ -161,12 +332,28 @@ function Enroll($State) {
         if (!$reply.ok) { throw 'Отказ регистрации.' }
         Validate-Profile $reply.profile
         $State.profile=$reply.profile; $State.name=$reply.profile.device_name; Save-State $State
+        $replyBilling = Get-EvgProp $reply 'billing' $null
+        if ($null -ne $replyBilling) { Save-BillingCache $State.device $replyBilling }
+        else { $null = Get-CachedBilling $State }
     } catch {
-        $status = 0
-        $errorInfo=$_.Exception
-        while($errorInfo -and $errorInfo -isnot [Net.WebException]){$errorInfo=$errorInfo.InnerException}
-        if($errorInfo -and $errorInfo.Response){$status=[int]$errorInfo.Response.StatusCode; $errorInfo.Response.Dispose()}
+        $detail = Read-HttpErrorDetail $_.Exception
+        $status = [int]$detail.status
+        if ($detail.billing) { Save-BillingCache $State.device $detail.billing }
         if ($status -eq 401) { throw 'Токен недействителен или доступ отозван. Проверьте токен.' }
+        if ($status -eq 403) {
+            $errCode = ([string]$detail.error).ToLowerInvariant()
+            if ($errCode -in @('billing_disabled', 'disabled_by_admin', 'access_disabled')) {
+                throw 'Доступ к VPN отключён администратором.'
+            }
+            if ($errCode -in @('tariff_expired', 'suspended_calendar', 'suspended_unpaid', 'billing_suspended')) {
+                throw 'Срок действия тарифа истёк. Доступ к VPN приостановлен.'
+            }
+            if ($errCode -eq 'request_rejected') {
+                throw 'Сервер отклонил запрос сессии. Повторите попытку.'
+            }
+            throw 'Доступ к VPN ограничен сервером. Проверьте статус тарифа.'
+        }
+        if ($status -eq 409) { throw 'Конфликт регистрации устройства. Повторите настройку токена.' }
         if ($status -eq 429) { throw 'Слишком много попыток. Подождите несколько минут.' }
         throw 'Сервер регистрации недоступен или отклонил запрос. Проверьте обычный интернет и токен; повторите подключение.'
     } finally { $body=$null; $private=$null }
@@ -274,10 +461,12 @@ function Set-Token([string]$Token, [string]$Name) {
     if (!$Name.Trim()) {$Name=''}
     if ($Name.Length -gt 64 -or $Name -match '\p{C}') { throw 'Имя устройства должно содержать не больше 64 символов.' }
     $state=Read-State
-    if ($state.token -and (Unseal $state.token) -ne $Token) { $state=[pscustomobject]@{schema=1;device=([Guid]::NewGuid().ToString('N'));name=$Name;token='';private_key='';profile=$null} }
+    $tokenChanged = [bool]($state.token -and (Unseal $state.token) -ne $Token)
+    if ($tokenChanged) { $state=[pscustomobject]@{schema=1;device=([Guid]::NewGuid().ToString('N'));name=$Name;token='';private_key='';profile=$null} }
     $state.token=Seal $Token; $state.name=$Name
     # The user's old saved token is preserved if verification fails.
     $null=Enroll $state
+    if ($tokenChanged -and $null -eq (Get-CachedBilling $state)) { Clear-BillingCache }
 }
 function Rename-Device([string]$Name) {
     $Name=$Name.Normalize([Text.NormalizationForm]::FormC).Trim()

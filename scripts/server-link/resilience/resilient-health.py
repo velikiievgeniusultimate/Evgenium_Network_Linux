@@ -9,8 +9,10 @@ import signal
 import subprocess
 import time
 
-ORDER = ('gre', 'tcp', 'hy', 'home', 'reality', 'xhttp', 'evgt', 'xhttpcf')
-PORTS = {'gre': 24547, 'tcp': 24549, 'hy': 24545, 'home': 24553, 'reality': 24555, 'xhttp': 24557, 'xhttpcf': 24593, 'evgt': 24569}
+ORDER = ('linkrs', 'gre', 'tcp', 'hy', 'home', 'reality', 'xhttp', 'evgt', 'xhttpcf')
+PORTS = {'linkrs': 24547, 'gre': 24547, 'tcp': 24549, 'hy': 24545, 'home': 24553, 'reality': 24555, 'xhttp': 24557, 'xhttpcf': 24593, 'evgt': 24569}
+ENDPOINTS = {'linkrs': '10.203.120.1', 'gre': '10.203.119.1'}
+UNITS = {'linkrs': 'evgenium-link-rs.service', 'gre': 'evgenium-direct-gre.service'}
 BASE = Path('/var/lib/evgenium-link')
 LOG = Path('/var/log/evgenium-link/health.jsonl')
 STOP = False
@@ -88,7 +90,7 @@ def main():
                 bad[p] = 0 if paths[p]['ok'] else bad[p]+1
             endpoint = command(['ip','netns','exec','evg-link','wg','show','evg-wg','endpoints'])
             actual = endpoint.stdout.split()[-1] if endpoint.stdout.split() else None
-            matches = actual == ('10.203.119.1' if mode == 'gre' else '127.0.0.1')+':'+str(PORTS.get(mode, 0))
+            matches = actual == ENDPOINTS.get(mode, '127.0.0.1')+':'+str(PORTS.get(mode, 0))
             failures = 0 if inner and matches else failures+1
             row = {'utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
                 'monotonic':round(start,2),'mode':mode,'local_ok':endpoint.returncode==0,
@@ -106,7 +108,7 @@ def main():
             repair = stalled_transport(target if target and row.get('action_ok') else mode,
                                        inner, bad, {p:start-restarted[p] for p in ORDER})
             if repair:
-                unit = 'evgenium-direct-gre.service' if repair == 'gre' else 'evgenium-link-'+repair+'.service'
+                unit = UNITS.get(repair, 'evgenium-link-'+repair+'.service')
                 r = command(['systemctl','restart',unit], 10)
                 restarted[repair] = time.monotonic()
                 row['transport_repair'] = {'path':repair,'ok':r.returncode==0,

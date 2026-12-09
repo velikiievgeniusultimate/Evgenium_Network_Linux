@@ -171,10 +171,10 @@ print('NETNS_MTLS_OK')
         validate_windows_0211_manifest(win_m)
 
         and_m = json.loads((REPO_ROOT / "releases/android/beta.json").read_text(encoding="utf-8"))
-        # Against vc=21 it must pass; against vc=22 it must report up-to-date
-        self.assertEqual(validate_android_0211_manifest(and_m, installed_vc=21), 22)
+        # Against vc=22 (0.2.11-beta) it must pass and return 23; against vc=23 it must report up-to-date
+        self.assertEqual(validate_android_0211_manifest(and_m, installed_vc=22), 23)
         with self.assertRaises(ManifestValidationError):
-            validate_android_0211_manifest(and_m, installed_vc=22)
+            validate_android_0211_manifest(and_m, installed_vc=23)
 
         der_sha = hashlib.sha256((REPO_ROOT / "android/release-certificate.der").read_bytes()).hexdigest()
         self.assertEqual(der_sha, ANDROID_RELEASE_SIGNER)

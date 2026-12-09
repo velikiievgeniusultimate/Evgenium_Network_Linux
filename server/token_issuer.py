@@ -16,6 +16,8 @@ import socketserver
 import ssl
 import struct
 import subprocess
+import tempfile
+import threading
 import time
 
 ROOT = Path('/var/lib/evgenium-enrollment')
@@ -23,11 +25,88 @@ PKI = Path('/root/evgenium-ikev2-pki')
 SOCKET = Path('/run/evgenium-enrollment/issuer.sock')
 MAX_REQUEST = 20000
 TOKEN_PATTERN = r'EVN1-[A-Za-z0-9_-]{43}'
-CRL = Path('/etc/swanctl/x509crl/devices.pem')
+CRL = Path('/etc/swanctl/x509crl/runtime-crl.pem')
+_CA_LOCK_STATE = threading.local()
 WG_SOCKET = Path('/run/evgenium-wireguard/enroll.sock')
 _spec = importlib.util.spec_from_file_location('evgenium_wireguard_backend', Path(__file__).with_name('wireguard_backend.py'))
 wireguard = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wireguard)
+try:
+    _billing_spec = importlib.util.spec_from_file_location('evgenium_billing', Path(__file__).with_name('billing.py'))
+    billing = importlib.util.module_from_spec(_billing_spec)
+    _billing_spec.loader.exec_module(billing)
+except (OSError, FileNotFoundError):
+    import billing
+
+
+def billing_path():
+    return ROOT / 'billing.json'
+
+
+def permanent_crl_path():
+    return ROOT / 'devices-permanent.pem'
+
+
+def _fsync_dir(directory):
+    dfd = os.open(directory, os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def _crl_issued_at(path):
+    value = run(['openssl', 'crl', '-in', str(path), '-noout', '-lastupdate']).decode().strip()
+    return ssl.cert_time_to_seconds(value.removeprefix('lastUpdate='))
+
+
+@contextlib.contextmanager
+def _ca_lock():
+    depth = getattr(_CA_LOCK_STATE, 'depth', 0)
+    if depth > 0:
+        _CA_LOCK_STATE.depth = depth + 1
+        try:
+            yield
+        finally:
+            _CA_LOCK_STATE.depth = depth
+        return
+    with (PKI / 'ca.lock').open('a') as ca_lock:
+        fcntl.flock(ca_lock, fcntl.LOCK_EX)
+        _CA_LOCK_STATE.depth = 1
+        try:
+            yield
+        finally:
+            _CA_LOCK_STATE.depth = 0
+
+
+def _cleanup_competing_crls():
+    removed = False
+    if CRL.name == 'runtime-crl.pem':
+        for name in ('devices.pem', 'suspended.pem'):
+            competing = CRL.parent / name
+            if competing.exists() or competing.is_symlink():
+                competing.unlink(missing_ok=True)
+                removed = True
+    return removed
+
+
+def _write_crl_from_conf(conf_path, target_path, previous=0):
+    temporary = target_path.with_suffix('.new')
+    try:
+        for _ in range(3):
+            run(['openssl', 'ca', '-batch', '-config', str(conf_path), '-gencrl', '-out', str(temporary)])
+            if _crl_issued_at(temporary) > previous:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError('crl_clock_not_advanced')
+        os.chmod(temporary, 0o644)
+        with temporary.open('rb') as stream:
+            os.fsync(stream.fileno())
+        os.replace(temporary, target_path)
+        _fsync_dir(target_path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def session_ids(raw, identities):
@@ -48,8 +127,7 @@ def revoke_certificates(identities):
     if any(not re.fullmatch(r'device-[a-f0-9]{24}', i) for i in identities):
         raise ValueError('invalid_device')
     if identities:
-        with (PKI/'ca.lock').open('a') as ca_lock:
-            fcntl.flock(ca_lock,fcntl.LOCK_EX)
+        with _ca_lock():
             seen=set()
             for row in (PKI/'index.txt').read_text().splitlines():
                 columns=row.split('\t')
@@ -62,20 +140,21 @@ def revoke_certificates(identities):
                 if not re.fullmatch(r'[A-Fa-f0-9]+',serial):raise RuntimeError('invalid_serial')
                 run(['openssl','ca','-batch','-config',str(PKI/'ca.conf'),'-revoke',str(PKI/(serial+'.pem'))])
             if seen!=identities:raise RuntimeError('missing_certificate_history')
-            temporary=CRL.with_suffix('.new')
-            def issued_at(path):
-                value=run(['openssl','crl','-in',str(path),'-noout','-lastupdate']).decode().strip()
-                return ssl.cert_time_to_seconds(value.removeprefix('lastUpdate='))
-            previous=issued_at(CRL) if CRL.exists() else 0
+            ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+            perm_crl = permanent_crl_path()
+            prev_perm = _crl_issued_at(perm_crl) if perm_crl.exists() else 0
             # CRLs have second-resolution timestamps. Two rapid deletions must
             # still publish a strictly newer list, including after a retry.
-            for _ in range(3):
-                run(['openssl','ca','-batch','-config',str(PKI/'ca.conf'),'-gencrl','-out',str(temporary)])
-                if issued_at(temporary)>previous:break
-                time.sleep(1)
-            else:raise RuntimeError('crl_clock_not_advanced')
-            os.replace(temporary,CRL)
+            _write_crl_from_conf(PKI / 'ca.conf', perm_crl, previous=prev_perm)
+            _build_merged_crl(_current_suspended_ike_identities(), CRL, force_advance=True)
+            _cleanup_competing_crls()
         run(['swanctl','--load-creds','--noprompt'])
+        try:
+            tunnel_active = subprocess.run(['systemctl', 'is-active', '--quiet', 'evgenium-tunnel-rs-hsvds'], timeout=5).returncode == 0
+        except FileNotFoundError:
+            tunnel_active = False
+        if tunnel_active:
+            run(['systemctl', 'kill', '-s', 'HUP', 'evgenium-tunnel-rs-hsvds'])
         # Stop authenticated sessions after the new CRL prevents reconnection.
         for _ in range(3):
             raw=run(['swanctl','--list-sas','--raw']).decode()
@@ -205,6 +284,166 @@ def authenticate(data, token):
     raise PermissionError('invalid_token')
 
 
+def authenticate_status(data, token, device=None):
+    if not isinstance(token, str) or not re.fullmatch(TOKEN_PATTERN, token):
+        raise PermissionError('invalid_token')
+    if device is not None and (not isinstance(device, str) or not re.fullmatch(r'[a-f0-9]{32}', device)):
+        raise ValueError('invalid_device')
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    for identity, account in data.items():
+        if hmac.compare_digest(account['token_hash'], digest) and account.get('enabled') and not account.get('deleted') and not account.get('delete_pending'):
+            if device is not None:
+                rec = account.get('devices', {}).get(device)
+                if rec and rec.get('disabled'):
+                    raise PermissionError('device_disabled')
+            return identity, account
+    raise PermissionError('invalid_token')
+
+
+def _crl_serials(path):
+    text = run(['openssl', 'crl', '-in', str(path), '-noout', '-text']).decode()
+    return sorted({(m.lstrip('0').upper() or '0') for m in re.findall(r'Serial Number:\s*([A-Fa-f0-9]+)', text)})
+
+
+def _current_suspended_ike_identities():
+    data = accounts()
+    bdoc = billing.load_billing(billing_path())
+    allowed = allowed_accounts_set(data, bdoc)
+    return {
+        d['identity']
+        for aid, acc in data.items()
+        if aid not in allowed and acc.get('enabled') and not acc.get('deleted') and not acc.get('delete_pending')
+        for d in acc.get('devices', {}).values()
+        if d.get('type', 'ikev2') == 'ikev2' and not d.get('disabled') and not d.get('revoke_pending')
+    }
+
+
+def _build_merged_crl(suspended_ike_identities, target_path, force_advance=False):
+    if any(not re.fullmatch(r'device-[a-f0-9]{24}', i) for i in suspended_ike_identities):
+        raise ValueError('invalid_device')
+    target_path = Path(target_path)
+    target_path.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
+    with _ca_lock():
+        merged_lines = []
+        desired_serials_set = set()
+        rev_utc = time.strftime('%y%m%d%H%M%SZ', time.gmtime())
+        for row in (PKI / 'index.txt').read_text().splitlines():
+            if not row:
+                continue
+            columns = row.split('\t')
+            if len(columns) != 6:
+                raise RuntimeError('invalid_ca_index')
+            status, expiry, _, serial, _, subject = columns
+            if not re.fullmatch(r'[A-Fa-f0-9]+', serial):
+                raise RuntimeError('invalid_serial')
+            norm_serial = serial.upper().lstrip('0') or '0'
+            if status == 'R':
+                merged_lines.append(row)
+                desired_serials_set.add(norm_serial)
+            elif status == 'V':
+                identity = subject.removeprefix('/CN=')
+                if identity in suspended_ike_identities:
+                    merged_lines.append(f'R\t{expiry}\t{rev_utc}\t{serial.upper()}\tunknown\t{subject}')
+                    desired_serials_set.add(norm_serial)
+        desired_serials = sorted(desired_serials_set)
+        existing_serials = _crl_serials(target_path) if target_path.exists() else None
+        if not force_advance and existing_serials == desired_serials:
+            return False
+        previous = _crl_issued_at(target_path) if target_path.exists() else 0
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            temp_index = td_path / 'index.txt'
+            temp_index.write_text('\n'.join(merged_lines) + ('\n' if merged_lines else ''))
+            temp_conf = td_path / 'ca.conf'
+            temp_conf.write_text(
+                '[ca]\n'
+                'default_ca = merged_ca\n'
+                '[merged_ca]\n'
+                f'database = {temp_index}\n'
+                f'certificate = {PKI / "ca.pem"}\n'
+                f'private_key = {PKI / "ca-key.pem"}\n'
+                'default_md = sha256\n'
+                'default_crl_days = 3650\n'
+                'crl_extensions = crl_ext\n'
+                '[crl_ext]\n'
+                'authorityKeyIdentifier = keyid:always\n'
+            )
+            _write_crl_from_conf(temp_conf, target_path, previous=previous)
+        return True
+
+
+def sync_suspended_crl(suspended_ike_identities):
+    """Build single merged CA-signed CRL without mutating PKI/index.txt or devices-permanent.pem."""
+    if any(not re.fullmatch(r'device-[a-f0-9]{24}', i) for i in suspended_ike_identities):
+        raise ValueError('invalid_device')
+    if not ((PKI / 'ca.pem').exists() and (PKI / 'ca-key.pem').exists() and (PKI / 'index.txt').exists()):
+        return {'crl_updated': False, 'suspended_ike': 0}
+    with _ca_lock():
+        ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+        perm_crl = permanent_crl_path()
+        if not perm_crl.exists():
+            if (PKI / 'ca.conf').exists():
+                _write_crl_from_conf(PKI / 'ca.conf', perm_crl, previous=0)
+            else:
+                _build_merged_crl(set(), perm_crl, force_advance=False)
+        crl_updated = _build_merged_crl(suspended_ike_identities, CRL, force_advance=False)
+        removed_competing = _cleanup_competing_crls()
+    if crl_updated or removed_competing:
+        run(['swanctl', '--load-creds', '--noprompt'])
+        try:
+            active = subprocess.run(['systemctl', 'is-active', '--quiet', 'evgenium-tunnel-rs-hsvds'], timeout=5).returncode == 0
+        except FileNotFoundError:
+            active = False
+        if active:
+            run(['systemctl', 'kill', '-s', 'HUP', 'evgenium-tunnel-rs-hsvds'])
+    if suspended_ike_identities:
+        raw = run(['swanctl', '--list-sas', '--raw']).decode()
+        if 'list-sas reply' not in raw:
+            raise RuntimeError('invalid_session_response')
+        for number in session_ids(raw, suspended_ike_identities):
+            subprocess.run(['swanctl', '--terminate', '--ike-id', number], capture_output=True, timeout=20)
+    return {'crl_updated': crl_updated, 'suspended_ike': len(suspended_ike_identities)}
+
+
+def allowed_accounts_set(data, bdoc):
+    return {
+        aid for aid, acc in data.items()
+        if acc.get('enabled') and not acc.get('deleted') and not acc.get('delete_pending')
+        and billing.evaluate_account(bdoc, aid)['vpn_allowed']
+    }
+
+
+def reconcile_access_locked():
+    data = accounts()
+    bdoc = billing.load_billing(billing_path())
+    allowed = allowed_accounts_set(data, bdoc)
+    wg_res = wireguard.sync(data, allowed_accounts=allowed) if wireguard.CONFIG.exists() else {'peers': 0}
+    suspended_ike = {
+        d['identity']
+        for aid, acc in data.items()
+        if aid not in allowed and acc.get('enabled') and not acc.get('deleted') and not acc.get('delete_pending')
+        for d in acc.get('devices', {}).values()
+        if d.get('type', 'ikev2') == 'ikev2' and not d.get('disabled') and not d.get('revoke_pending')
+    }
+    ike_res = sync_suspended_crl(suspended_ike)
+    return {**wg_res, **ike_res}
+
+
+def billing_status(body):
+    if not isinstance(body, dict):
+        raise ValueError('invalid_request')
+    if set(body) - {'operation', 'token', 'device'}:
+        raise ValueError('invalid_request')
+    device = body.get('device')
+    if not isinstance(device, str) or not re.fullmatch(r'[a-f0-9]{32}', device):
+        raise ValueError('invalid_device')
+    with locked():
+        data = accounts()
+        account_id, _ = authenticate_status(data, body.get('token'), device=device)
+        bdoc = billing.load_billing(billing_path())
+        return billing.evaluate_account(bdoc, account_id)
+
+
 def normalize_device_name(value):
     import unicodedata
     if not isinstance(value, str):raise ValueError('invalid_device_name')
@@ -247,12 +486,13 @@ def device_info(body):
     if not isinstance(device,str) or not re.fullmatch(r'[a-f0-9]{32}',device):raise ValueError('invalid_device')
     name=normalize_device_name(body['name']) if 'name' in body else None
     with locked():
-        data=accounts();_,account=authenticate(data,body.get('token'))
+        data=accounts();account_id,account=authenticate(data,body.get('token'))
         if account.get('devices',{}).get(device,{}).get('disabled'):raise PermissionError('device_disabled')
         record=reserve_device_name(account,device)
         if name is not None:record['name']=name
         write_json(ROOT/'accounts.json',data)
-        return {'name':record['name'],'number':record['number']}
+        bill_state=billing.evaluate_account(billing.load_billing(billing_path()),account_id)
+        return {'name':record['name'],'number':record['number'],'billing':bill_state}
 
 
 def enroll(body):
@@ -267,6 +507,9 @@ def enroll(body):
     with locked():
         data = accounts()
         account_id, account = authenticate(data, body.get('token'))
+        bill_state = billing.evaluate_account(billing.load_billing(billing_path()), account_id)
+        if not bill_state['vpn_allowed']:
+            raise PermissionError('access_disabled')
         records = account['devices']
         previous = records.get(device)
         if previous and previous.get('disabled'):
@@ -316,7 +559,8 @@ def enroll(body):
         device_name=reserve_device_name(account,device)
         write_json(ROOT/'accounts.json', data)
         return {'schema': 1, 'server': '195.209.211.163', 'identity': identity,
-                'account': account_id, 'device_name':device_name['name'], 'device_number':device_name['number'], 'certificate': certificate.read_text(), 'ca': (PKI/'ca.pem').read_text()}
+                'account': account_id, 'device_name':device_name['name'], 'device_number':device_name['number'],
+                'certificate': certificate.read_text(), 'ca': (PKI/'ca.pem').read_text(), 'billing': bill_state}
 
 
 def enroll_wireguard(body):
@@ -338,6 +582,9 @@ def enroll_wireguard(body):
             name = normalize_device_name(body['name'])
     with locked():
         data = accounts(); account_id, account = authenticate(data, body.get('token'))
+        bill_state = billing.evaluate_account(billing.load_billing(billing_path()), account_id)
+        if not bill_state['vpn_allowed']:
+            raise PermissionError('access_disabled')
         records = account.setdefault('devices', {})
         previous = records.get(device)
         if previous:
@@ -367,7 +614,7 @@ def enroll_wireguard(body):
         return {'schema': 1, 'device': device, 'account': account_id, 'device_name': names['name'],
                 'device_number': names['number'], 'public_key': cfg['public_key'], 'endpoint': cfg['endpoint'],
                 'address': record['address'], 'dns': ['1.1.1.1', '1.0.0.1'], 'mtu': 1280,
-                'allowed_ips': ['0.0.0.0/0', '::/0']}
+                'allowed_ips': ['0.0.0.0/0', '::/0'], 'billing': bill_state}
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -383,20 +630,35 @@ class Handler(socketserver.StreamRequestHandler):
                     device = body.get('device')
                     if not isinstance(device, str) or not re.fullmatch('[a-f0-9]{32}', device):
                         raise PermissionError('invalid_device')
-                    identity, account = authenticate(accounts(), body.get('token'))
-                    record = account.get('devices', {}).get(device)
-                    if (record is None and device not in account.get('device_names', {})) or (record or {}).get('disabled'):
-                        raise PermissionError('invalid_device')
+                    with locked():
+                        data = accounts()
+                        identity, account = authenticate(data, body.get('token'))
+                        record = account.get('devices', {}).get(device)
+                        if (record is None and device not in account.get('device_names', {})) or (record or {}).get('disabled'):
+                            raise PermissionError('invalid_device')
+                        if not billing.evaluate_account(billing.load_billing(billing_path()), identity)['vpn_allowed']:
+                            raise PermissionError('access_disabled')
                     result = {'ok': True, 'account': identity}
+                elif isinstance(body, dict) and body.get('operation') == 'billing-status':
+                    result = {'ok': True, 'billing': billing_status(body)}
                 elif not isinstance(body, dict) or body.get('operation') != 'wireguard-enroll':
                     raise PermissionError('operation_not_allowed')
                 else:
                     result = {'ok': True, 'profile': enroll_wireguard(body)}
-            elif isinstance(body,dict) and body.get('operation') in ('admin-delete-account', 'admin-revoke-device'):
+            elif isinstance(body,dict) and body.get('operation') in ('admin-delete-account', 'admin-revoke-device', 'admin-reconcile-access'):
                 uid=struct.unpack('3i',self.connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
                 if uid!=0:raise PermissionError('root_required')
-                value = delete_account(body.get('id')) if body['operation'] == 'admin-delete-account' else revoke_device(body.get('id'), body.get('device'))
+                op = body['operation']
+                if op == 'admin-delete-account':
+                    value = delete_account(body.get('id'))
+                elif op == 'admin-revoke-device':
+                    value = revoke_device(body.get('id'), body.get('device'))
+                else:
+                    with locked():
+                        value = reconcile_access_locked()
                 result={'ok':True,'result':value}
+            elif isinstance(body,dict) and body.get('operation')=='billing-status':
+                result={'ok':True,'billing':billing_status(body)}
             elif isinstance(body,dict) and body.get('operation')=='device':
                 result={'ok':True,'device':device_info(body)}
             else:result = {'ok': True, 'profile': enroll(body)}
@@ -408,6 +670,11 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.write(json.dumps(result, separators=(',', ':')).encode()+b'\n')
 
 
+class ThreadingIssuerServer(socketserver.ThreadingUnixStreamServer):
+    request_queue_size = 32
+    daemon_threads = True
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='command', required=True)
@@ -415,6 +682,7 @@ def main():
     sub.add_parser('serve'); sub.add_parser('list')
     wg_server = sub.add_parser('serve-wireguard'); wg_server.add_argument('--group', required=True)
     sub.add_parser('sync-wireguard')
+    sub.add_parser('sync-access')
     args = parser.parse_args()
     os.umask(0o077)
     if args.command == 'issue':
@@ -425,7 +693,12 @@ def main():
                                'devices': len(value['devices'])} for key,value in accounts().items()]))
     elif args.command == 'sync-wireguard':
         with locked():
-            print(json.dumps(wireguard.sync(accounts())))
+            data = accounts()
+            bdoc = billing.load_billing(billing_path())
+            print(json.dumps(wireguard.sync(data, allowed_accounts=allowed_accounts_set(data, bdoc))))
+    elif args.command == 'sync-access':
+        with locked():
+            print(json.dumps(reconcile_access_locked()))
     else:
         import grp
         restricted = args.command == 'serve-wireguard'
@@ -435,7 +708,7 @@ def main():
             group_id = grp.getgrnam(args.group).gr_gid
             os.chown(path.parent, 0, group_id); path.parent.chmod(0o750)
         path.unlink(missing_ok=True)
-        with socketserver.UnixStreamServer(str(path), Handler) as server:
+        with ThreadingIssuerServer(str(path), Handler) as server:
             server.wireguard_only = restricted
             if restricted:
                 os.chown(path, 0, group_id); path.chmod(0o660)

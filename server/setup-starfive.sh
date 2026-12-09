@@ -71,7 +71,7 @@ connections {
    internet {
     local_ts = 0.0.0.0/0
     remote_ts = dynamic
-    esp_proposals = aes256gcm16,aes256-sha256
+    esp_proposals = aes256gcm16,chacha20poly1305,aes256-sha256
     dpd_action = clear
     rekey_time = 1h
    }

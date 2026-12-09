@@ -177,7 +177,7 @@ def config(p):
  rules+=[{'type':'field','inboundTag':['dns-engine'],'outboundTag':fallback},
          {'type':'field','inboundTag':['tun'],'outboundTag':fallback}]
  return {'log':{'loglevel':'warning','access':'none'},
-  'inbounds':[{'tag':'tun','protocol':'tun','settings':{'name':TUN,'mtu':1280,'gateway':['198.18.254.1/30']},
+  'inbounds':[{'tag':'tun','protocol':'tun','settings':{'name':TUN,'mtu':1400,'gateway':['198.18.254.1/30']},
                'sniffing':{'enabled':True,'destOverride':['http','tls','quic'],'routeOnly':True}},
               {'tag':'dns-in','listen':'127.0.0.1','port':DNS_PORT,'protocol':'dokodemo-door','settings':{'address':'1.1.1.1','port':53,'network':'tcp,udp'}},
               {'tag':'check','listen':'127.0.0.1','port':CHECK_PORT,'protocol':'socks','settings':{'auth':'noauth','udp':False}}],

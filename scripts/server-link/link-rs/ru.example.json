@@ -1,0 +1,11 @@
+{
+  "role": "ru",
+  "local": "195.209.211.163",
+  "remote": "38.180.164.67",
+  "address": "10.203.120.2",
+  "peer": "10.203.120.1",
+  "proto": 142,
+  "wan_if": "enp3s0",
+  "tun_if": "evg-link-rs",
+  "wg_port": 24547
+}

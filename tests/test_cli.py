@@ -29,3 +29,88 @@ class GuiCliIntegrationTests(unittest.TestCase):
   with patch.object(m,'status_data',return_value=state),patch.object(m,'run',return_value=subprocess.CompletedProcess([],0,'38.180.164.67','')) as run,contextlib.redirect_stdout(io.StringIO()):
    self.assertEqual(m.terminal_wait(),0)
   self.assertIn('--socks5-hostname',run.call_args.args[0]);self.assertIn('127.0.0.1:18554',run.call_args.args[0])
+
+ def test_billing_refresh_ui_action_and_bridge_state(self):
+  billing={'available':True,'tariff':'standard','tariff_label':'Стандартный','access_enabled':True,'vpn_allowed':True,'status':'grace_unpaid','unpaid_notice':True,'unpaid_text':'Текущий месяц не оплачен','remaining_days':0,'paid_until':'2026-12-08','grace_until':'2027-01-08','calendar':{'year':2026,'month':12,'days':[{'date':'2026-12-09','state':'grace'}]}}
+  out=io.StringIO()
+  with patch.object(m.vpn_tunnel,'billing_status',return_value=billing) as bs,contextlib.redirect_stdout(out):
+   m.cmd_ui_action({},gui.encode_ui_payload({'action':'billing-refresh'}))
+  bs.assert_called_once_with(refresh=True)
+  self.assertEqual(json.loads(out.getvalue())['status'],'grace_unpaid')
+  with patch.object(m.vpn_tunnel,'billing_status',side_effect=ValueError('Сначала подтвердите токен клиента.')):
+   with self.assertRaises(m.VPNError):
+    m.cmd_ui_action({},gui.encode_ui_payload({'action':'billing-refresh'}))
+
+  handler=gui.Handler.__new__(gui.Handler)
+  handler.path='/api/action'
+  handler.headers={'X-Evgenium-Token':'t','Content-Length':'28'}
+  handler.rfile=io.BytesIO(b'{"action":"billing-refresh"}')
+  handler.server=type('Srv',(),{'token':'t','public_port':type('PP',(),{'status':lambda self:'195.209.211.163:32001','close':lambda self:None})()})()
+  sent=[]
+  handler._json=lambda payload,status=200:sent.append((status,payload))
+  with patch.object(gui,'run_vpn',return_value='{}'),patch.object(gui,'run_vpn_json',return_value={'active':False,'billing':billing}):
+   handler.do_POST()
+  self.assertEqual(sent[0][0],200)
+  self.assertEqual(sent[0][1]['state']['billing']['status'],'grace_unpaid')
+  self.assertEqual(sent[0][1]['state']['public_port'],'195.209.211.163:32001')
+
+ def test_terminal_status_and_billing_command_formatting(self):
+  base={'active':False,'guard':False,'policy':m.policy.defaults(),'tunnel':{'phase':'off','progress':0,'message':'','has_token':True}}
+  out_empty=io.StringIO()
+  with contextlib.redirect_stdout(out_empty):
+   m.terminal_status({**base,'billing':{}})
+  self.assertNotIn('Тариф:',out_empty.getvalue())
+
+  for billing,expected in [
+   ({'available':True,'tariff':'infinite','tariff_label':'Бесконечный','access_enabled':True,'vpn_allowed':True,'remaining_days':None},('Бесконечный','∞')),
+   ({'available':True,'tariff':'standard','tariff_label':'Стандартный','access_enabled':True,'vpn_allowed':True,'status':'grace_unpaid','unpaid_notice':True,'unpaid_text':'Текущий месяц не оплачен','remaining_days':0},('Стандартный','Текущий месяц не оплачен')),
+   ({'available':True,'tariff':'standard','tariff_label':'Стандартный','access_enabled':False,'vpn_allowed':False,'status':'disabled_by_admin','remaining_days':5},('ДОСТУП ОТКЛЮЧЁН',)),
+   ({'available':True,'tariff':'custom','tariff_label':'Нестандартный','access_enabled':True,'vpn_allowed':False,'status':'suspended_calendar','remaining_days':0},('ДОСТУП ОТКЛЮЧЁН',)),
+  ]:
+   out=io.StringIO()
+   with contextlib.redirect_stdout(out):
+    m.terminal_status({**base,'billing':billing})
+   for needle in expected:
+    self.assertIn(needle,out.getvalue())
+
+  self.assertFalse(m.operation_requires_lock(type('A',(),{'cmd':'billing','refresh':False})()))
+  self.assertTrue(m.operation_requires_lock(type('A',(),{'cmd':'billing','refresh':True})()))
+  self.assertTrue(m.operation_requires_lock(type('A',(),{'cmd':'ui','ui_cmd':'action'})()))
+
+  sample={'available':True,'tariff':'standard','tariff_label':'Стандартный','access_enabled':True,'vpn_allowed':True,'status':'grace_unpaid','unpaid_notice':True,'unpaid_text':'Текущий месяц не оплачен','remaining_days':0,'paid_until':'2026-12-08','grace_until':'2027-01-08','next_payment_date':'2026-12-09','stale':True,'sync_error':'unavailable','calendar':{'year':2026,'month':12,'days':[{'date':'2026-12-01','state':'paid'},{'date':'2026-12-09','state':'grace'}]}}
+  out_json=io.StringIO()
+  with patch.object(m,'ensure_root'),patch.object(m,'load_settings',return_value={}),patch.object(m,'operation_guard',return_value=contextlib.nullcontext()),patch.object(m.vpn_tunnel,'select_installed_layout'),patch.object(m.vpn_tunnel,'billing_status',return_value=sample) as bs,contextlib.redirect_stdout(out_json):
+   self.assertEqual(m.main(['billing','--json']),0)
+  bs.assert_called_once_with(refresh=False)
+  self.assertEqual(json.loads(out_json.getvalue())['tariff'],'standard')
+
+  out_human=io.StringIO()
+  with patch.object(m,'ensure_root'),patch.object(m,'load_settings',return_value={}),patch.object(m,'operation_guard',return_value=contextlib.nullcontext()),patch.object(m.vpn_tunnel,'select_installed_layout'),patch.object(m.vpn_tunnel,'billing_status',return_value=sample) as bs,contextlib.redirect_stdout(out_human):
+   self.assertEqual(m.main(['billing','--refresh']),0)
+  bs.assert_called_once_with(refresh=True)
+  text=out_human.getvalue()
+  self.assertIn('Стандартный',text)
+  self.assertIn('Текущий месяц не оплачен',text)
+  self.assertIn('2026-12-08',text)
+  self.assertIn('2027-01-08',text)
+  self.assertIn('unavailable',text)
+
+ def test_terminal_billing_guards_against_malformed_calendar(self):
+  base={'available':True,'tariff':'standard','tariff_label':'Стандартный','access_enabled':True,'vpn_allowed':True,'remaining_days':5}
+  for cal in (['bad'], 'bad', {'year':2026,'month':12,'days':['bad']}, {'year':2026,'month':12,'days':'bad'}, {'year':'bad','month':12,'days':[{'date':'2026-12-01','state':'paid'}]}, {'year':2026,'month':'bad','days':[{'date':'2026-12-01','state':'paid'}]}, {'year':0,'month':12,'days':[{'date':'2026-12-01','state':'paid'}]}, {'year':2026,'month':13,'days':[{'date':'2026-12-01','state':'paid'}]}, {'year':True,'month':12,'days':[{'date':'2026-12-01','state':'paid'}]}, {'year':10000,'month':1,'days':[{'date':'2026-12-01','state':'paid'}]}):
+   out=io.StringIO()
+   with contextlib.redirect_stdout(out):
+    m.terminal_billing({**base,'calendar':cal})
+   self.assertIn('Тариф: Стандартный',out.getvalue())
+   self.assertNotIn('Календарь',out.getvalue())
+
+  mixed={'year':2026,'month':12,'days':['bad',{'date':'2026-12-01','state':'paid'},{'date':'2026-12-02','state':['unhashable']}]}
+  out_mixed=io.StringIO()
+  with contextlib.redirect_stdout(out_mixed):
+   m.terminal_billing({**base,'calendar':mixed})
+  self.assertIn('Календарь 2026-12: всего 2 дн.',out_mixed.getvalue())
+
+  out_err=io.StringIO()
+  with contextlib.redirect_stdout(out_err):
+   m.terminal_billing({'available':False,'cached':False,'stale':True,'sync_error':'request_rejected'})
+  self.assertIn('request_rejected',out_err.getvalue())

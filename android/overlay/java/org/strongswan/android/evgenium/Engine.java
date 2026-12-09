@@ -524,6 +524,8 @@ public class Engine extends Service {
     connectionGuard.run(generation, () -> {
       if (cancel || instance != this) return;
       TunnelCarrier.stopCurrent();
+      startService(
+          new Intent(this, CharonVpnService.class).setAction(CharonVpnService.DISCONNECT_ACTION));
       scheduleRecovery(wantedRoute >= 0 ? "Выбранный маршрут пока недоступен" : "Ищу рабочий маршрут");
     });
   }
@@ -570,7 +572,6 @@ public class Engine extends Service {
       }
       return;
     }
-    if(!hasRanking()) { rank(); return; }
     connectRanked(best());
   }
   private void connectRanked(int route) throws Exception { connectRanked(route, -1); }
@@ -898,6 +899,9 @@ public class Engine extends Service {
     }
   }
   private int[] candidates() throws Exception {
+    if (!hasRanking()) {
+      return new int[] {0, 3, 1, 2};
+    }
     JSONArray paths=ranking().getJSONArray("paths");
     double[] scores=new double[IDS.length];
     for(int i=0;i<paths.length();i++) {
@@ -909,7 +913,7 @@ public class Engine extends Service {
   }
   private int best() {
     try { return ConnectionCandidates.initial(candidates(),-1); }
-    catch(Exception error) { return -1; }
+    catch(Exception error) { return 0; }
   }
   private int next(String id) throws Exception {
     return ConnectionCandidates.after(candidates(),routeIndex(id));

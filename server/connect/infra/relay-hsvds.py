@@ -63,8 +63,8 @@ def guard():
  }}
  chain mss {{
   type filter hook forward priority -151; policy accept;
-  ip saddr {POOL} tcp flags syn tcp option maxseg size > 1240 tcp option maxseg size set 1240
-  ip daddr {POOL} tcp flags syn tcp option maxseg size > 1240 tcp option maxseg size set 1240
+  ip saddr {POOL} tcp flags syn tcp option maxseg size > 1320 tcp option maxseg size set 1320
+  ip daddr {POOL} tcp flags syn tcp option maxseg size > 1320 tcp option maxseg size set 1320
  }}
 }}\n''')
 
@@ -93,8 +93,8 @@ def start():
         run('ip','link','set',PEER,'netns',NS)
     run('ip','addr','replace','10.203.82.1/30','dev',HOST)
     run('ip','-n',NS,'addr','replace','10.203.82.2/30','dev',PEER)
-    run('ip','link','set',HOST,'mtu','1280','up')
-    run('ip','-n',NS,'link','set',PEER,'mtu','1280','up')
+    run('ip','link','set',HOST,'mtu','1360','up')
+    run('ip','-n',NS,'link','set',PEER,'mtu','1360','up')
     Path('/proc/sys/net/ipv4/conf/'+HOST+'/forwarding').write_text('1\n')
     Path('/proc/sys/net/ipv4/conf/'+HOST+'/rp_filter').write_text('0\n')
     run('ip','netns','exec',NS,'sysctl','-qw','net.ipv4.conf.'+PEER+'.forwarding=1')

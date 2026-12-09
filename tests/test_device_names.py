@@ -18,7 +18,14 @@ class DeviceNameTests(unittest.TestCase):
    changed=issuer.device_info({'token':token,'device':f'{1:032x}','name':'Мой ноутбук'})
    self.assertEqual(changed['number'],before['number']);self.assertEqual(changed['name'],'Мой ноутбук')
    same_id_other_owner=issuer.device_info({'token':other,'device':f'{1:032x}'})
-   self.assertEqual(same_id_other_owner,{'name':'Устройство-1','number':1})
+   self.assertEqual(set(same_id_other_owner),{'name','number','billing'})
+   self.assertEqual(same_id_other_owner['name'],'Устройство-1')
+   self.assertEqual(same_id_other_owner['number'],1)
+   self.assertIsInstance(same_id_other_owner['billing'],dict)
+   self.assertEqual(same_id_other_owner['billing']['tariff'],'infinite')
+   self.assertTrue(same_id_other_owner['billing']['access_enabled'])
+   self.assertTrue(same_id_other_owner['billing']['vpn_allowed'])
+   self.assertEqual(same_id_other_owner['billing']['status'],'active_infinite')
    self.assertEqual(issuer.device_info({'token':token,'device':f'{1:032x}'})['name'],'Мой ноутбук')
  def test_old_devices_get_stable_numbers_without_replacing_credentials(self):
   account={'devices':{'b'*32:{'identity':'device-b','key_hash':'secret-hash','enrolled':200},'a'*32:{'identity':'device-a','key_hash':'other-hash','enrolled':100}}}

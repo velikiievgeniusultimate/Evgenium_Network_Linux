@@ -1,0 +1,9 @@
+[Unit]
+Description=Honor resource hold for evgenium-link-rs
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/evgenium-link-rs/firewall.py hold
+TimeoutStartSec=40
+MemoryMax=48M
+UMask=0077

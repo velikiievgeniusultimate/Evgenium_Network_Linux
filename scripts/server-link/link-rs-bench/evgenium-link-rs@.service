@@ -1,0 +1,31 @@
+[Unit]
+Description=EvgeniumVPN Striped Raw-IPv4 AEAD Interserver Link (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/evgenium-link-rs/%i.env
+ExecStart=/usr/local/bin/evgenium-link-rs tunnel \
+  --transport raw \
+  --local-ip ${LOCAL_IP} \
+  --peer-ip ${PEER_IP} \
+  --protocols ${PROTOCOLS} \
+  --tun ${TUN_IF} \
+  --netns ${NETNS} \
+  --tun-cidr ${TUN_CIDR} \
+  --mtu ${MTU} \
+  --queues ${QUEUES} \
+  --stripe ${STRIPE} \
+  --fec-k ${FEC_K} \
+  --cipher ${CIPHER} \
+  --psk ${PSK} \
+  --stats-file /run/evgenium-link-rs/%i-stats.json
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN
+
+[Install]
+WantedBy=multi-user.target

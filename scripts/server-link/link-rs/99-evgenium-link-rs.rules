@@ -1,0 +1,1 @@
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="evg-link-rs", RUN+="/usr/sbin/sysctl -qw net.ipv4.conf.evg-link-rs.forwarding=1"

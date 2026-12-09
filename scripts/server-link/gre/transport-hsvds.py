@@ -9,8 +9,9 @@ ENDPOINTS['xhttp']=('127.0.0.1',24557,'lo')
 ENDPOINTS['xhttpcf']=('127.0.0.1',24593,'lo')
 ENDPOINTS['evgt']=('127.0.0.1',24569,'lo')
 ENDPOINTS['gre']=('10.203.119.1',24547,'evg-gre-wan')
+ENDPOINTS['linkrs']=('10.203.120.1',24547,'evg-link-rs')
 mode=sys.argv[1]
-if mode in ('xhttpcf','evgt','gre') and (BASE/'resource-hold').exists():raise SystemExit('resource hold active')
+if mode in ('xhttpcf','evgt','gre','linkrs') and (BASE/'resource-hold').exists():raise SystemExit('resource hold active')
 if mode not in ENDPOINTS:raise SystemExit('Invalid transport')
 address,port,interface=ENDPOINTS[mode]
 exists=subprocess.run(['nft','list','table','inet','evg_link_transport'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0

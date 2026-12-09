@@ -56,6 +56,13 @@ C.ApplicationWindow {
     readonly property bool tokenLocked: tokenSaved && !tokenEditing
     readonly property var tunnel: root.state.tunnel || ({})
     readonly property var policy: root.state.policy || ({})
+    readonly property var billing: root.state.billing || root.tunnel.billing || ({})
+    readonly property bool hasBilling: Boolean(root.billing && root.billing.tariff)
+    readonly property bool billingAccessEnabled: root.billing.access_enabled !== false
+    readonly property bool billingVpnAllowed: root.billing.vpn_allowed !== false
+    readonly property bool billingBlocked: root.hasBilling && (!root.billingAccessEnabled || !root.billingVpnAllowed)
+    readonly property bool billingUnpaidNotice: Boolean(root.billing.unpaid_notice)
+    readonly property string billingStatus: String(root.billing.status || "")
     readonly property string category: ["", "applications", "networks", "ports", "dns", "", ""][pageIndex]
     property bool showBase: false
 
@@ -165,6 +172,64 @@ C.ApplicationWindow {
             return String(app.name || "").toLowerCase().includes(needle)
                 || String(app.exe || "").toLowerCase().includes(needle)
         })
+    }
+
+    function formatBillingMonth(cal) {
+        if (!cal || !cal.year || !cal.month)
+            return ""
+        const names = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+                       "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
+        const idx = Number(cal.month) - 1
+        const name = (idx >= 0 && idx < names.length) ? names[idx] : String(cal.month)
+        return name + " " + String(cal.year)
+    }
+
+    function calendarCells(cal, todayStr) {
+        if (!cal || !cal.year || !cal.month || !cal.days)
+            return []
+        const offset = (new Date(Date.UTC(Number(cal.year), Number(cal.month) - 1, 1)).getUTCDay() + 6) % 7
+        const cells = []
+        for (let i = 0; i < offset; i++)
+            cells.push({empty: true, day: "", state: "", isToday: false})
+        for (let i = 0; i < cal.days.length; i++) {
+            const item = cal.days[i] || ({})
+            const dateStr = String(item.date || "")
+            const parts = dateStr.split("-")
+            const dayNum = parts.length === 3 ? String(Number(parts[2])) : String(i + 1)
+            cells.push({
+                empty: false,
+                day: dayNum,
+                state: String(item.state || "off"),
+                isToday: Boolean(todayStr && dateStr === todayStr)
+            })
+        }
+        return cells
+    }
+
+    function remainingDaysText(b) {
+        if (!b || !b.tariff)
+            return "—"
+        if (b.tariff === "infinite" || b.remaining_days === null || b.remaining_days === undefined)
+            return "∞ (без ограничений)"
+        return String(Number(b.remaining_days))
+    }
+
+    function billingDatesText(b) {
+        if (!b)
+            return ""
+        const parts = []
+        if (b.paid_until) parts.push("Оплачено по: " + String(b.paid_until))
+        if (b.grace_until) parts.push("Просрочка до: " + String(b.grace_until))
+        if (b.next_payment_date) parts.push("Следующая оплата: " + String(b.next_payment_date))
+        return parts.join("  ·  ")
+    }
+
+    function syncErrorText(err) {
+        if (!err)
+            return ""
+        if (err === "request_rejected")
+            return "Показаны сохранённые данные: сервер отклонил запрос обновления."
+        return "Показаны сохранённые данные: сервер сейчас недоступен."
     }
 
     Component.onCompleted: {
@@ -581,6 +646,74 @@ ctx.restore()
                             }
                         }
                         Card {
+                            id: billingBlockedBanner
+                            objectName: "billingBlockedBanner"
+                            visible: root.billingBlocked
+                            Layout.fillWidth: true
+                            implicitHeight: blockedBody.implicitHeight + 28
+                            color: root.accentSoft
+                            border.color: root.accent
+                            ColumnLayout {
+                                id: blockedBody
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 6
+                                C.Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    color: root.bad
+                                    font.pixelSize: 16
+                                    font.bold: true
+                                    text: (!root.billingAccessEnabled || root.billingStatus === "disabled_by_admin")
+                                          ? "Доступ отключён администратором"
+                                          : root.billingStatus === "suspended_unpaid"
+                                            ? "Доступ приостановлен из-за неоплаты"
+                                            : root.billingStatus === "suspended_calendar"
+                                              ? "Доступ приостановлен по календарю тарифа"
+                                              : "Доступ к VPN приостановлен"
+                                }
+                                C.Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    color: root.textMain
+                                    text: (!root.billingAccessEnabled || root.billingStatus === "disabled_by_admin")
+                                          ? "Владелец панели временно отключил доступ для этой учётной записи."
+                                          : root.billingStatus === "suspended_unpaid"
+                                            ? "Срок льготного месяца просрочки истёк. После подтверждения оплаты доступ восстановится."
+                                            : "На сегодняшнюю дату доступ отключён в календаре тарифа."
+                                }
+                            }
+                        }
+                        Card {
+                            id: billingUnpaidBanner
+                            objectName: "billingUnpaidBanner"
+                            visible: root.billingUnpaidNotice && !root.billingBlocked
+                            Layout.fillWidth: true
+                            implicitHeight: unpaidBody.implicitHeight + 28
+                            color: "#2f2419"
+                            border.color: "#c98a3b"
+                            ColumnLayout {
+                                id: unpaidBody
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 6
+                                C.Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    color: "#ffd89b"
+                                    font.pixelSize: 16
+                                    font.bold: true
+                                    text: String(root.billing.unpaid_text || "Текущий месяц не оплачен")
+                                }
+                                C.Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    color: root.textMain
+                                    text: "VPN продолжает работать в течение льготного месяца просрочки." + (root.billing.grace_until ? (" Оплатите до " + String(root.billing.grace_until) + ".") : "")
+                                }
+                            }
+                        }
+                        Card {
                             Layout.fillWidth: true
                             implicitHeight: Math.max(240, connectionBody.implicitHeight + 48)
                             Rectangle { anchors.left: parent.left; anchors.top: parent.top; anchors.leftMargin: 20; width: 44; height: 3; color: root.accent }
@@ -600,12 +733,158 @@ ctx.restore()
                                         readonly property bool canDisconnect: Boolean(root.tunnel.running || root.state.guard)
                                         label: canDisconnect ? "Отключить" : "Подключить"
                                         primary: true
-                                        enabledButton: !root.busy && (root.tokenSaved || canDisconnect)
+                                        enabledButton: !root.busy && (canDisconnect || (root.tokenSaved && !root.billingBlocked))
                                         onClicked: root.action({action: canDisconnect ? "disconnect" : "connect"})
                                     }
-                                    FlatButton { label: "Восстановить"; enabledButton: !root.busy && !root.state.connecting && root.tokenSaved; onClicked: root.action({action: "repair"}) }
+                                    FlatButton { label: "Восстановить"; enabledButton: !root.busy && !root.state.connecting && root.tokenSaved && !root.billingBlocked; onClicked: root.action({action: "repair"}) }
                                 }
                                 C.Label { text: "Весь трафик идёт через VPN, кроме включённых исключений. При обрыве защищённые подключения блокируются."; Layout.fillWidth: true; wrapMode: Text.Wrap; color: root.textMuted }
+                            }
+                        }
+                        Card {
+                            id: billingCard
+                            objectName: "billingCard"
+                            visible: root.tokenSaved
+                            Layout.fillWidth: true
+                            implicitHeight: billingBody.implicitHeight + 36
+                            ColumnLayout {
+                                id: billingBody
+                                anchors.fill: parent
+                                anchors.margins: 18
+                                spacing: 12
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    C.Label {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        font.pixelSize: 17
+                                        font.bold: true
+                                        color: root.textMain
+                                        text: root.hasBilling ? ("Тариф: " + String(root.billing.tariff_label || root.billing.tariff)) : "Тариф и календарь"
+                                    }
+                                    FlatButton {
+                                        id: billingRefreshButton
+                                        objectName: "billingRefreshButton"
+                                        label: "Обновить"
+                                        enabledButton: !root.busy && !root.state.connecting && root.tokenSaved
+                                        onClicked: root.action({action: "billing-refresh"})
+                                    }
+                                }
+                                ColumnLayout {
+                                    visible: root.hasBilling
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    C.Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        color: root.textMain
+                                        text: "Осталось дней: " + root.remainingDaysText(root.billing)
+                                    }
+                                    C.Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        visible: Boolean(root.billing.paid_until || root.billing.grace_until || root.billing.next_payment_date)
+                                        color: root.textMuted
+                                        text: root.billingDatesText(root.billing)
+                                    }
+                                    C.Label {
+                                        id: billingStaleErrorLabel
+                                        objectName: "billingStaleErrorLabel"
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        visible: Boolean(root.billing.stale && root.billing.sync_error)
+                                        color: "#ffd89b"
+                                        text: root.syncErrorText(String(root.billing.sync_error || ""))
+                                    }
+                                    C.Label {
+                                        Layout.fillWidth: true
+                                        visible: Boolean(root.billing.calendar && root.billing.calendar.days && root.billing.calendar.days.length)
+                                        color: root.textMain
+                                        font.bold: true
+                                        text: root.formatBillingMonth(root.billing.calendar)
+                                    }
+                                    Grid {
+                                        id: billingCalendarGrid
+                                        objectName: "billingCalendarGrid"
+                                        visible: Boolean(root.billing.calendar && root.billing.calendar.days && root.billing.calendar.days.length)
+                                        columns: 7
+                                        columnSpacing: 4
+                                        rowSpacing: 4
+                                        Repeater {
+                                            model: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+                                            delegate: C.Label {
+                                                id: weekHeader
+                                                required property string modelData
+                                                width: 38
+                                                horizontalAlignment: Text.AlignHCenter
+                                                text: weekHeader.modelData
+                                                color: root.textMuted
+                                                font.pixelSize: 11
+                                            }
+                                        }
+                                        Repeater {
+                                            model: root.calendarCells(root.billing.calendar, String(root.billing.today || ""))
+                                            delegate: Rectangle {
+                                                id: dayTile
+                                                required property var modelData
+                                                width: 38
+                                                height: 30
+                                                radius: 4
+                                                color: dayTile.modelData.empty ? "transparent"
+                                                     : (dayTile.modelData.state === "paid" || dayTile.modelData.state === "infinite") ? "#1f3a2f"
+                                                     : dayTile.modelData.state === "grace" ? "#4a3519"
+                                                     : "#1b161e"
+                                                border.width: dayTile.modelData.empty ? 0 : (dayTile.modelData.isToday ? 2 : 1)
+                                                border.color: dayTile.modelData.empty ? "transparent"
+                                                            : dayTile.modelData.isToday ? (dayTile.modelData.state === "off" ? root.accent : root.textMain)
+                                                            : (dayTile.modelData.state === "paid" || dayTile.modelData.state === "infinite") ? "#4c9678"
+                                                            : dayTile.modelData.state === "grace" ? "#c98a3b"
+                                                            : root.border
+                                                C.Label {
+                                                    anchors.centerIn: parent
+                                                    visible: !dayTile.modelData.empty
+                                                    text: dayTile.modelData.day
+                                                    font.pixelSize: 12
+                                                    font.bold: Boolean(dayTile.modelData.isToday)
+                                                    color: (dayTile.modelData.state === "paid" || dayTile.modelData.state === "infinite") ? root.good
+                                                         : dayTile.modelData.state === "grace" ? "#ffd89b"
+                                                         : root.textMuted
+                                                }
+                                            }
+                                        }
+                                    }
+                                    RowLayout {
+                                        visible: Boolean(root.billing.calendar && root.billing.calendar.days && root.billing.calendar.days.length)
+                                        Layout.fillWidth: true
+                                        spacing: 14
+                                        RowLayout {
+                                            spacing: 5
+                                            Rectangle { Layout.preferredWidth: 10; Layout.preferredHeight: 10; radius: 2; color: "#1f3a2f"; border.width: 1; border.color: "#4c9678" }
+                                            C.Label { text: "Оплачено / активен"; color: root.textMuted; font.pixelSize: 11 }
+                                        }
+                                        RowLayout {
+                                            spacing: 5
+                                            Rectangle { Layout.preferredWidth: 10; Layout.preferredHeight: 10; radius: 2; color: "#4a3519"; border.width: 1; border.color: "#c98a3b" }
+                                            C.Label { text: "Просрочка"; color: root.textMuted; font.pixelSize: 11 }
+                                        }
+                                        RowLayout {
+                                            spacing: 5
+                                            Rectangle { Layout.preferredWidth: 10; Layout.preferredHeight: 10; radius: 2; color: "#1b161e"; border.width: 1; border.color: root.border }
+                                            C.Label { text: "Отключено"; color: root.textMuted; font.pixelSize: 11 }
+                                        }
+                                    }
+                                }
+                                C.Label {
+                                    id: billingEmptyLabel
+                                    objectName: "billingEmptyLabel"
+                                    visible: !root.hasBilling
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    color: root.billing && root.billing.sync_error ? "#ffd89b" : root.textMuted
+                                    text: (root.billing && root.billing.sync_error)
+                                          ? root.syncErrorText(String(root.billing.sync_error))
+                                          : "Нажмите «Обновить», чтобы загрузить данные о тарифе и календаре."
+                                }
                             }
                         }
                         Card {

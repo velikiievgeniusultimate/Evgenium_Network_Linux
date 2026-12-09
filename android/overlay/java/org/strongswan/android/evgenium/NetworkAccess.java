@@ -83,13 +83,24 @@ public final class NetworkAccess {
       return Collections.emptyList();
     }
   }
+  private static final Object UNDERLYING_LOCK = new Object();
+  private static java.lang.ref.WeakReference<VpnService> lastUnderlyingService =
+      new java.lang.ref.WeakReference<>(null);
+  private static Network lastUnderlyingNetwork;
+
   public static boolean bind(VpnService service, int fd) {
     Network network = select(service);
     if (network == null)
       return false;
     try (ParcelFileDescriptor duplicate = ParcelFileDescriptor.fromFd(fd)) {
       network.bindSocket(duplicate.getFileDescriptor());
-      service.setUnderlyingNetworks(new Network[] {network});
+      synchronized (UNDERLYING_LOCK) {
+        if (lastUnderlyingService.get() != service || !network.equals(lastUnderlyingNetwork)) {
+          service.setUnderlyingNetworks(new Network[] {network});
+          lastUnderlyingService = new java.lang.ref.WeakReference<>(service);
+          lastUnderlyingNetwork = network;
+        }
+      }
       return true;
     } catch (Exception e) {
       android.util.Log.w("Evgenium", "bind_transport_" + e.getClass().getSimpleName());

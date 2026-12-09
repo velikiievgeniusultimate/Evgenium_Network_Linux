@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "channel": "stable",
-  "version": "0.2.11-beta",
-  "version_name": "0.2.11-beta",
-  "version_code": 22,
+  "version": "0.3.0",
+  "version_name": "0.3.0",
+  "version_code": 23,
   "min_sdk": 26,
-  "size": 33215239,
-  "sha256": "1c51fe71c567d7183cb0b66259cf0f1dc3fe91ae8b8a52965b3951c02ba4686e",
-  "url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.2.11-beta/Evgenium-Android-0.2.11-beta.apk",
-  "sources": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.2.11-beta/Evgenium-Android-0.2.11-beta-sources.tar.gz"
+  "size": 33231623,
+  "sha256": "bb38208008f993fc8926a68e834de840efeb070ddc43276bc9871bb744b4dcf9",
+  "url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.3.0/Evgenium-Android-0.3.0.apk",
+  "sources": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.3.0/Evgenium-Android-0.3.0-sources.tar.gz"
 }

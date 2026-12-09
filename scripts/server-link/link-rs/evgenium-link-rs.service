@@ -1,0 +1,48 @@
+[Unit]
+Description=EvgeniumVPN Production Raw-IPv4 AEAD Interserver Link
+Wants=network-online.target
+After=network-online.target nftables.service
+ConditionPathExists=!/var/lib/evgenium-link/resource-hold
+StartLimitIntervalSec=120
+StartLimitBurst=20
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/evgenium-link-rs/prod.env
+RuntimeDirectory=evgenium-link-rs
+RuntimeDirectoryMode=0750
+ExecStartPre=/usr/bin/python3 /opt/evgenium-link-rs/firewall.py up
+ExecStart=/usr/local/bin/evgenium-link-rs tunnel \
+  --transport raw \
+  --local-ip ${LOCAL_IP} \
+  --peer-ip ${PEER_IP} \
+  --protocols ${PROTOCOLS} \
+  --tun ${TUN_IF} \
+  --tun-cidr ${TUN_CIDR} \
+  --mtu ${MTU} \
+  --queues ${QUEUES} \
+  --stripe ${STRIPE} \
+  --fec-k ${FEC_K} \
+  --cipher ${CIPHER} \
+  --psk ${PSK} \
+  --socket-buf-mb ${SOCKET_BUF_MB} \
+  --stats-file /run/evgenium-link-rs/stats.json \
+  --metrics ${METRICS_ADDR}
+ExecStopPost=/usr/bin/python3 /opt/evgenium-link-rs/firewall.py down
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=45
+TimeoutStopSec=30
+LimitNOFILE=65536
+MemoryMax=256M
+TasksMax=64
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/evgenium-link-rs /opt/evgenium-link-rs
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

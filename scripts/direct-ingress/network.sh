@@ -37,6 +37,7 @@ table inet evg_direct {
  }
  chain forward { type filter hook forward priority -6; policy accept;
   iifname "evg-dir-host" ip saddr != @permit drop
+  iifname "evg-dir-host" oifname "evg-link-rs" ip saddr 10.203.93.2 ip daddr 10.203.120.2 tcp sport 24578 ct state established,related accept comment "evgenium-tcp-relay-linkrs"
   iifname "evg-dir-host" ip daddr {0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/3} drop
   iifname "evg-dir-host" oifname "eth0" accept
   iifname "evg-dir-host" drop

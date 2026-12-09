@@ -15,13 +15,32 @@ import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class HomeActivity extends Activity {
   private static final int BG = 0xff141217, CARD = 0xff211c24, INK = 0xfffff1e9, MUTED = 0xffbaa8af,
                            ACCENT = 0xffff586d, ACCENT_INK = 0xff180d13, DANGER_BG = 0xff3a202d,
                            DANGER_INK = 0xffffad9e;
   private TextView status, deviceName, diagnosticStatus, protectionStatus, exclusionsSummaryView;
+  private TextView billingBannerTitle, billingBannerBody, billingSummaryView, billingDatesView;
+  private LinearLayout billingBanner, billingCard;
+  private Button billingRefreshBtn;
+  private AlertDialog billingDialog;
+  private final ExecutorService billingExecutor = Executors.newSingleThreadExecutor(r -> {
+    Thread t = new Thread(r, "evgenium-billing");
+    t.setDaemon(true);
+    return t;
+  });
+  private volatile boolean billingRefreshing;
+  private volatile boolean billingPendingForce;
+  private volatile String billingError = "";
+  private long lastBillingRefreshAt;
+  private static final long BILLING_AUTO_COOLDOWN_MS = 15_000L;
   private EditText token;
   private Spinner route;
   private PowerControl power;
@@ -58,6 +77,169 @@ public class HomeActivity extends Activity {
       this.system = system;
     }
   }
+  public static final class BillingPolicy {
+    public enum BannerKind { NONE, WARNING_UNPAID, CRITICAL_DISABLED, CRITICAL_SUSPENDED }
+
+    public static final class CalendarCell {
+      public final int day;
+      public final String isoDate;
+      public final String state;
+      public final boolean isToday;
+
+      public CalendarCell(int day, String isoDate, String state, boolean isToday) {
+        this.day = day;
+        this.isoDate = isoDate;
+        this.state = state;
+        this.isToday = isToday;
+      }
+    }
+
+    private static final ZoneId MOSCOW_ZONE = ZoneId.of("Europe/Moscow");
+    private static final String[] MONTHS_RU = {
+      "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+      "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"
+    };
+
+    private BillingPolicy() {}
+
+    public static String tariffLabel(String tariff, String serverLabel) {
+      if (serverLabel != null && !serverLabel.trim().isEmpty())
+        return serverLabel.trim();
+      if ("infinite".equals(tariff))
+        return "Бесконечный";
+      if ("custom".equals(tariff))
+        return "Нестандартный";
+      if ("standard".equals(tariff))
+        return "Стандартный";
+      return "Подписка";
+    }
+
+    public static String formatRemainingDays(String tariff, Integer remainingDays) {
+      if ("infinite".equals(tariff) || remainingDays == null)
+        return "∞";
+      return Math.max(0, remainingDays) + " дн.";
+    }
+
+    public static BannerKind resolveBanner(
+        boolean hasData, boolean accessEnabled, boolean vpnAllowed, boolean unpaidNotice) {
+      if (!hasData)
+        return BannerKind.NONE;
+      if (!accessEnabled)
+        return BannerKind.CRITICAL_DISABLED;
+      if (!vpnAllowed)
+        return BannerKind.CRITICAL_SUSPENDED;
+      if (unpaidNotice)
+        return BannerKind.WARNING_UNPAID;
+      return BannerKind.NONE;
+    }
+
+    public static String bannerTitle(BannerKind kind) {
+      if (kind == BannerKind.CRITICAL_DISABLED)
+        return "Доступ отключён администратором";
+      if (kind == BannerKind.CRITICAL_SUSPENDED)
+        return "Подписка приостановлена";
+      if (kind == BannerKind.WARNING_UNPAID)
+        return "Текущий месяц не оплачен";
+      return "";
+    }
+
+    public static String bannerBody(
+        BannerKind kind, String unpaidText, String graceUntil, String paidUntil) {
+      if (kind == BannerKind.CRITICAL_DISABLED) {
+        return "Администратор временно отключил доступ для этого устройства.";
+      }
+      if (kind == BannerKind.CRITICAL_SUSPENDED) {
+        if (paidUntil != null && !paidUntil.isEmpty())
+          return "Оплаченный период завершён (" + paidUntil + "). Обратитесь к администратору.";
+        return "Оплаченные дни закончились. Обратитесь к администратору для продления.";
+      }
+      if (kind == BannerKind.WARNING_UNPAID) {
+        StringBuilder sb = new StringBuilder();
+        if (unpaidText != null && !unpaidText.isEmpty()
+            && !"Текущий месяц не оплачен".equals(unpaidText)) {
+          sb.append(unpaidText).append(". ");
+        }
+        sb.append("VPN продолжает работать в льготный месяц");
+        if (graceUntil != null && !graceUntil.isEmpty())
+          sb.append(" (до ").append(graceUntil).append(")");
+        sb.append(".");
+        return sb.toString();
+      }
+      return "";
+    }
+
+    public static ZoneId safeZone(String timezone) {
+      if (timezone != null && !timezone.trim().isEmpty()) {
+        try {
+          return ZoneId.of(timezone.trim());
+        } catch (Exception ignored) {
+        }
+      }
+      return MOSCOW_ZONE;
+    }
+
+    public static YearMonth resolveYearMonth(int year, int month, String timezone) {
+      if (year >= 2000 && year <= 2100 && month >= 1 && month <= 12)
+        return YearMonth.of(year, month);
+      return YearMonth.now(safeZone(timezone));
+    }
+
+    public static String resolveTodayIso(String todayIso, String timezone) {
+      if (todayIso != null && todayIso.matches("\\d{4}-\\d{2}-\\d{2}"))
+        return todayIso;
+      return LocalDate.now(safeZone(timezone)).toString();
+    }
+
+    public static int daysInMonth(int year, int month) {
+      return daysInMonth(year, month, "Europe/Moscow");
+    }
+
+    public static int daysInMonth(int year, int month, String timezone) {
+      return resolveYearMonth(year, month, timezone).lengthOfMonth();
+    }
+
+    public static int firstDayOffsetMondayZero(int year, int month) {
+      return firstDayOffsetMondayZero(year, month, "Europe/Moscow");
+    }
+
+    public static int firstDayOffsetMondayZero(int year, int month, String timezone) {
+      YearMonth ym = resolveYearMonth(year, month, timezone);
+      return ym.atDay(1).getDayOfWeek().getValue() - 1;
+    }
+
+    public static String normalizeDayState(String state, String tariff) {
+      if ("paid".equals(state) || "infinite".equals(state)
+          || "grace".equals(state) || "off".equals(state)) {
+        return state;
+      }
+      return "infinite".equals(tariff) ? "infinite" : "off";
+    }
+
+    public static List<CalendarCell> buildMonthCells(int year, int month, String tariff,
+        String todayIso, String timezone, Map<String, String> serverStates) {
+      YearMonth ym = resolveYearMonth(year, month, timezone);
+      String resolvedToday = resolveTodayIso(todayIso, timezone);
+      int len = ym.lengthOfMonth();
+      List<CalendarCell> cells = new ArrayList<>(len);
+      for (int day = 1; day <= len; day++) {
+        String iso = String.format(Locale.ROOT, "%04d-%02d-%02d", ym.getYear(), ym.getMonthValue(), day);
+        String raw = serverStates == null ? null : serverStates.get(iso);
+        String state = normalizeDayState(raw, tariff);
+        cells.add(new CalendarCell(day, iso, state, iso.equals(resolvedToday)));
+      }
+      return Collections.unmodifiableList(cells);
+    }
+
+    public static String monthTitleRu(int year, int month) {
+      return monthTitleRu(year, month, "Europe/Moscow");
+    }
+
+    public static String monthTitleRu(int year, int month, String timezone) {
+      YearMonth ym = resolveYearMonth(year, month, timezone);
+      return MONTHS_RU[ym.getMonthValue() - 1] + " " + ym.getYear();
+    }
+  }
+
   private final Handler ui = new Handler(Looper.getMainLooper());
   private final Runnable refresh = new Runnable() {
     public void run() {
@@ -65,6 +247,8 @@ public class HomeActivity extends Activity {
         observedEnrollment = enrollmentRevision;
         if ("settings".equals(page)) settings();
         toast(enrollmentMessage);
+        if (enrolled()) refreshBillingAsync(true);
+        else updateBillingViews();
       }
       if (protectionStatus != null) textIfChanged(protectionStatus, Protection.summary(HomeActivity.this));
       if (status != null)
@@ -130,6 +314,13 @@ public class HomeActivity extends Activity {
     exclusionsSummaryView = null;
     applyExclusionsButton = null;
     appPickerContainer = null;
+    billingBanner = null;
+    billingBannerTitle = null;
+    billingBannerBody = null;
+    billingCard = null;
+    billingSummaryView = null;
+    billingDatesView = null;
+    billingRefreshBtn = null;
     editingToken = false;
     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
     LinearLayout root = column();
@@ -293,6 +484,22 @@ public class HomeActivity extends Activity {
     TextView word = title(bottom, "СВЯЗЬ В ВАШЕМ РИТМЕ", 11);
     word.setLetterSpacing(.16f);
     word.setTextColor(ACCENT);
+    billingBanner = column();
+    billingBanner.setPadding(dp(16), dp(12), dp(16), dp(12));
+    billingBanner.setVisibility(View.GONE);
+    LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(-1, -2);
+    bannerLp.bottomMargin = dp(12);
+    bottom.addView(billingBanner, bannerLp);
+    billingBannerTitle = new TextView(this);
+    billingBannerTitle.setTextSize(14);
+    billingBannerTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+    billingBanner.addView(billingBannerTitle);
+    billingBannerBody = new TextView(this);
+    billingBannerBody.setTextSize(12);
+    billingBannerBody.setTextColor(INK);
+    LinearLayout.LayoutParams bannerBodyLp = new LinearLayout.LayoutParams(-1, -2);
+    bannerBodyLp.topMargin = dp(4);
+    billingBanner.addView(billingBannerBody, bannerBodyLp);
     LinearLayout card = column();
     card.setPadding(dp(20), dp(18), dp(20), dp(18));
     card.setBackground(shape(CARD, 22));
@@ -300,6 +507,52 @@ public class HomeActivity extends Activity {
     title(card, "СОСТОЯНИЕ СОЕДИНЕНИЯ", 11).setTextColor(MUTED);
     status = title(card, Engine.status, 19);
     status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    billingCard = column();
+    billingCard.setPadding(dp(18), dp(14), dp(18), dp(14));
+    billingCard.setBackground(shape(CARD, 14));
+    LinearLayout.LayoutParams billingLp = new LinearLayout.LayoutParams(-1, -2);
+    billingLp.topMargin = dp(12);
+    bottom.addView(billingCard, billingLp);
+    LinearLayout billingHeader = new LinearLayout(this);
+    billingHeader.setGravity(Gravity.CENTER_VERTICAL);
+    TextView billingLabel = new TextView(this);
+    billingLabel.setText("ТАРИФ И КАЛЕНДАРЬ");
+    billingLabel.setTextSize(11);
+    billingLabel.setTextColor(MUTED);
+    billingHeader.addView(billingLabel, new LinearLayout.LayoutParams(0, -2, 1));
+    billingRefreshBtn = new Button(this);
+    billingRefreshBtn.setText("Обновить");
+    billingRefreshBtn.setAllCaps(false);
+    billingRefreshBtn.setTextSize(12);
+    billingRefreshBtn.setTextColor(INK);
+    billingRefreshBtn.setBackground(shape(0xff29202b, 8));
+    billingRefreshBtn.setMinHeight(0);
+    billingRefreshBtn.setMinWidth(0);
+    billingRefreshBtn.setPadding(dp(12), dp(4), dp(12), dp(4));
+    billingRefreshBtn.setOnClickListener(v -> refreshBillingAsync(true));
+    billingHeader.addView(billingRefreshBtn, new LinearLayout.LayoutParams(-2, dp(34)));
+    billingCard.addView(billingHeader);
+    billingSummaryView = new TextView(this);
+    billingSummaryView.setTextSize(15);
+    billingSummaryView.setTypeface(Typeface.create("sans-serif-medium", 0));
+    billingSummaryView.setTextColor(INK);
+    LinearLayout.LayoutParams sumLp = new LinearLayout.LayoutParams(-1, -2);
+    sumLp.topMargin = dp(6);
+    billingCard.addView(billingSummaryView, sumLp);
+    billingDatesView = new TextView(this);
+    billingDatesView.setTextSize(12);
+    billingDatesView.setTextColor(MUTED);
+    LinearLayout.LayoutParams datesLp = new LinearLayout.LayoutParams(-1, -2);
+    datesLp.topMargin = dp(4);
+    billingCard.addView(billingDatesView, datesLp);
+    TextView billingOpenHint = new TextView(this);
+    billingOpenHint.setText("Открыть календарь ›");
+    billingOpenHint.setTextSize(12);
+    billingOpenHint.setTextColor(ACCENT);
+    LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(-1, -2);
+    openLp.topMargin = dp(6);
+    billingCard.addView(billingOpenHint, openLp);
+    billingCard.setOnClickListener(v -> showBillingCalendarDialog());
     LinearLayout exclCard = column();
     exclCard.setPadding(dp(18), dp(14), dp(18), dp(14));
     exclCard.setBackground(shape(CARD, 14));
@@ -330,6 +583,294 @@ public class HomeActivity extends Activity {
     exclCard.setOnClickListener(v -> exclusions("home"));
     boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     title(bottom, (debuggable ? "Тестовая версия · " : "EvgeniumVPN · ") + version(), 12).setTextColor(MUTED);
+    updateBillingViews();
+  }
+  private String formatBillingDates(Credentials.Billing b) {
+    if ("infinite".equals(b.tariff))
+      return "Без ограничения по датам";
+    List<String> parts = new ArrayList<>();
+    if (!b.paidUntil.isEmpty())
+      parts.add("Оплачено до: " + b.paidUntil);
+    if (!b.graceUntil.isEmpty())
+      parts.add("Льготный месяц до: " + b.graceUntil);
+    if (parts.isEmpty() && !b.nextPaymentDate.isEmpty())
+      parts.add("Следующая оплата: " + b.nextPaymentDate);
+    return parts.isEmpty() ? ("Статус: " + b.status) : String.join(" · ", parts);
+  }
+  private void updateBillingViews() {
+    if (isDestroyed() || isFinishing())
+      return;
+    Credentials.Billing b = Credentials.cachedBilling(this);
+    boolean hasData = b != null;
+    BillingPolicy.BannerKind kind = hasData
+        ? BillingPolicy.resolveBanner(true, b.accessEnabled, b.vpnAllowed, b.unpaidNotice)
+        : BillingPolicy.BannerKind.NONE;
+    if (billingBanner != null && billingBannerTitle != null && billingBannerBody != null) {
+      if (kind == BillingPolicy.BannerKind.NONE) {
+        billingBanner.setVisibility(View.GONE);
+      } else {
+        billingBanner.setVisibility(View.VISIBLE);
+        if (kind == BillingPolicy.BannerKind.WARNING_UNPAID) {
+          GradientDrawable bg = shape(0xff382c16, 12);
+          bg.setStroke(dp(1), 0xff9a7024);
+          billingBanner.setBackground(bg);
+          billingBannerTitle.setTextColor(0xffffd782);
+        } else {
+          GradientDrawable bg = shape(DANGER_BG, 12);
+          bg.setStroke(dp(1), 0xff8c394d);
+          billingBanner.setBackground(bg);
+          billingBannerTitle.setTextColor(DANGER_INK);
+        }
+        textIfChanged(billingBannerTitle, BillingPolicy.bannerTitle(kind));
+        textIfChanged(billingBannerBody,
+            BillingPolicy.bannerBody(kind, b.unpaidText, b.graceUntil, b.paidUntil));
+      }
+    }
+    if (billingRefreshBtn != null) {
+      billingRefreshBtn.setEnabled(!billingRefreshing && enrolled());
+      textIfChanged(billingRefreshBtn, billingRefreshing ? "Обновляю…" : "Обновить");
+      billingRefreshBtn.setAlpha(billingRefreshBtn.isEnabled() ? 1f : .5f);
+    }
+    if (billingSummaryView != null && billingDatesView != null) {
+      if (!enrolled()) {
+        textIfChanged(billingSummaryView, "Подключите токен в настройках");
+        textIfChanged(billingDatesView, "После подтверждения токена появится тариф и календарь");
+      } else if (!hasData) {
+        textIfChanged(billingSummaryView, billingRefreshing ? "Загружаю тариф…" : "Данные тарифа не загружены");
+        textIfChanged(billingDatesView,
+            billingError.isEmpty() ? "Нажмите «Обновить» для загрузки данных" : billingError);
+      } else {
+        String label = BillingPolicy.tariffLabel(b.tariff, b.tariffLabel);
+        String rem = BillingPolicy.formatRemainingDays(b.tariff, b.remainingDays);
+        textIfChanged(billingSummaryView,
+            "∞".equals(rem) ? (label + " · ∞") : (label + " · Осталось: " + rem));
+        textIfChanged(billingDatesView, formatBillingDates(b));
+      }
+    }
+  }
+  private void refreshBillingAsync(boolean force) {
+    if (isDestroyed() || isFinishing() || !enrolled()) {
+      updateBillingViews();
+      return;
+    }
+    long now = SystemClock.elapsedRealtime();
+    if (!force && (now - lastBillingRefreshAt) < BILLING_AUTO_COOLDOWN_MS)
+      return;
+    if (billingRefreshing) {
+      if (force)
+        billingPendingForce = true;
+      return;
+    }
+    billingRefreshing = true;
+    billingError = "";
+    updateBillingViews();
+    final Context appCtx = getApplicationContext();
+    String expectedId = "";
+    try {
+      expectedId = Credentials.profile(appCtx).optString("identity", "");
+    } catch (Exception ignored) {
+    }
+    final String capturedIdentity = expectedId;
+    try {
+      billingExecutor.execute(() -> {
+        String err = "";
+        try {
+          Credentials.billing(appCtx, true);
+        } catch (Exception e) {
+          String msg = e.getMessage() == null ? "" : e.getMessage();
+          if ("bootstrap_rejected".equals(msg) || "HTTP_401".equals(msg)
+              || "HTTP_403".equals(msg) || "billing_rejected".equals(msg)) {
+            err = "Устройство отклонено сервером. Проверьте токен в настройках.";
+          } else {
+            err = "Не удалось обновить статус тарифа";
+          }
+        } finally {
+          final String finalErr = err;
+          ui.post(() -> {
+            billingRefreshing = false;
+            lastBillingRefreshAt = SystemClock.elapsedRealtime();
+            if (isDestroyed() || isFinishing())
+              return;
+            String currentIdentity = "";
+            try {
+              currentIdentity = Credentials.profile(appCtx).optString("identity", "");
+            } catch (Exception ignored) {
+            }
+            if (capturedIdentity.isEmpty() || capturedIdentity.equals(currentIdentity)) {
+              billingError = finalErr;
+            }
+            updateBillingViews();
+            if (force && !finalErr.isEmpty() && Credentials.cachedBilling(HomeActivity.this) != null) {
+              toast(finalErr);
+            }
+            if (billingPendingForce) {
+              billingPendingForce = false;
+              refreshBillingAsync(true);
+            }
+          });
+        }
+      });
+    } catch (java.util.concurrent.RejectedExecutionException ignored) {
+      billingRefreshing = false;
+    }
+  }
+  private View makeLegendItem(String label, int fillColor, int strokeColor) {
+    LinearLayout item = new LinearLayout(this);
+    item.setGravity(Gravity.CENTER_VERTICAL);
+    View dot = new View(this);
+    GradientDrawable d = new GradientDrawable();
+    d.setColor(fillColor);
+    d.setCornerRadius(dp(4));
+    d.setStroke(dp(1), strokeColor);
+    dot.setBackground(d);
+    LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(12), dp(12));
+    dlp.rightMargin = dp(5);
+    item.addView(dot, dlp);
+    TextView tv = new TextView(this);
+    tv.setText(label);
+    tv.setTextSize(11);
+    tv.setTextColor(MUTED);
+    item.addView(tv);
+    return item;
+  }
+  private void showBillingCalendarDialog() {
+    if (isDestroyed() || isFinishing())
+      return;
+    if (billingDialog != null && billingDialog.isShowing()) {
+      billingDialog.dismiss();
+      billingDialog = null;
+    }
+    Credentials.Billing b = Credentials.cachedBilling(this);
+    int year = b != null ? b.calendarYear : 0;
+    int month = b != null ? b.calendarMonth : 0;
+    String tariff = b != null ? b.tariff : "";
+    String todayIso = b != null ? b.today : "";
+    String timezone = b != null ? b.timezone : "Europe/Moscow";
+    Map<String, String> stateMap = new HashMap<>();
+    if (b != null) {
+      for (Credentials.CalendarDay day : b.calendarDays) {
+        stateMap.put(day.date, day.state);
+      }
+    }
+    List<BillingPolicy.CalendarCell> cells =
+        BillingPolicy.buildMonthCells(year, month, tariff, todayIso, timezone, stateMap);
+    int offset = BillingPolicy.firstDayOffsetMondayZero(year, month, timezone);
+
+    ScrollView scroll = new ScrollView(this);
+    LinearLayout content = column();
+    content.setPadding(dp(18), dp(12), dp(18), dp(10));
+    scroll.addView(content);
+
+    TextView monthTitle = new TextView(this);
+    monthTitle.setText(BillingPolicy.monthTitleRu(year, month, timezone));
+    monthTitle.setTextSize(18);
+    monthTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+    monthTitle.setTextColor(INK);
+    content.addView(monthTitle);
+
+    TextView summary = new TextView(this);
+    summary.setTextSize(13);
+    summary.setTextColor(MUTED);
+    if (b == null) {
+      summary.setText("Данные календаря не загружены — показана сетка по умолчанию");
+    } else {
+      String label = BillingPolicy.tariffLabel(b.tariff, b.tariffLabel);
+      String rem = BillingPolicy.formatRemainingDays(b.tariff, b.remainingDays);
+      summary.setText(label + ("∞".equals(rem) ? " · ∞" : (" · Осталось: " + rem))
+          + "\n" + formatBillingDates(b));
+    }
+    LinearLayout.LayoutParams sumLp = new LinearLayout.LayoutParams(-1, -2);
+    sumLp.topMargin = dp(4);
+    sumLp.bottomMargin = dp(12);
+    content.addView(summary, sumLp);
+
+    String[] weekdays = {"Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"};
+    LinearLayout weekHeader = new LinearLayout(this);
+    for (String wd : weekdays) {
+      TextView wtv = new TextView(this);
+      wtv.setText(wd);
+      wtv.setTextSize(12);
+      wtv.setTextColor(MUTED);
+      wtv.setGravity(Gravity.CENTER);
+      weekHeader.addView(wtv, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+    LinearLayout.LayoutParams whLp = new LinearLayout.LayoutParams(-1, -2);
+    whLp.bottomMargin = dp(6);
+    content.addView(weekHeader, whLp);
+
+    int totalSlots = offset + cells.size();
+    int rows = (totalSlots + 6) / 7;
+    for (int r = 0; r < rows; r++) {
+      LinearLayout row = new LinearLayout(this);
+      for (int c = 0; c < 7; c++) {
+        int slot = r * 7 + c;
+        int idx = slot - offset;
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(38), 1);
+        clp.setMargins(dp(2), dp(2), dp(2), dp(2));
+        if (idx < 0 || idx >= cells.size()) {
+          View spacer = new View(this);
+          row.addView(spacer, clp);
+          continue;
+        }
+        BillingPolicy.CalendarCell cell = cells.get(idx);
+        TextView dayView = new TextView(this);
+        dayView.setText(String.valueOf(cell.day));
+        dayView.setTextSize(13);
+        dayView.setGravity(Gravity.CENTER);
+        int fillColor;
+        int strokeColor;
+        int textColor;
+        if ("paid".equals(cell.state) || "infinite".equals(cell.state)) {
+          fillColor = 0xff1c4030;
+          strokeColor = 0xff2f7d58;
+          textColor = 0xffb8f2d4;
+        } else if ("grace".equals(cell.state)) {
+          fillColor = 0xff4a3614;
+          strokeColor = 0xffb88628;
+          textColor = 0xffffdf8e;
+        } else {
+          fillColor = 0xff1b171f;
+          strokeColor = 0xff382c36;
+          textColor = MUTED;
+        }
+        GradientDrawable cellBg = new GradientDrawable();
+        cellBg.setColor(fillColor);
+        cellBg.setCornerRadius(dp(6));
+        if (cell.isToday) {
+          cellBg.setStroke(dp(2), ACCENT);
+          dayView.setTypeface(Typeface.DEFAULT_BOLD);
+        } else {
+          cellBg.setStroke(dp(1), strokeColor);
+        }
+        dayView.setBackground(cellBg);
+        dayView.setTextColor(textColor);
+        row.addView(dayView, clp);
+      }
+      content.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    LinearLayout legend = column();
+    LinearLayout.LayoutParams legLp = new LinearLayout.LayoutParams(-1, -2);
+    legLp.topMargin = dp(12);
+    content.addView(legend, legLp);
+    LinearLayout legRow1 = new LinearLayout(this);
+    legRow1.addView(makeLegendItem("Оплачено", 0xff1c4030, 0xff2f7d58), new LinearLayout.LayoutParams(0, -2, 1));
+    legRow1.addView(makeLegendItem("Просрочка", 0xff4a3614, 0xffb88628), new LinearLayout.LayoutParams(0, -2, 1));
+    legend.addView(legRow1, new LinearLayout.LayoutParams(-1, -2));
+    LinearLayout legRow2 = new LinearLayout(this);
+    legRow2.addView(makeLegendItem("Неактивно", 0xff1b171f, 0xff382c36), new LinearLayout.LayoutParams(0, -2, 1));
+    legRow2.addView(makeLegendItem("Сегодня", BG, ACCENT), new LinearLayout.LayoutParams(0, -2, 1));
+    LinearLayout.LayoutParams lr2Lp = new LinearLayout.LayoutParams(-1, -2);
+    lr2Lp.topMargin = dp(6);
+    legend.addView(legRow2, lr2Lp);
+
+    billingDialog = new AlertDialog.Builder(this)
+        .setTitle("Тариф и календарь")
+        .setView(scroll)
+        .setNeutralButton("Обновить", (d, w) -> refreshBillingAsync(true))
+        .setPositiveButton("Закрыть", null)
+        .create();
+    billingDialog.show();
   }
   private void requestStop() {
     if (!Engine.running) return;
@@ -1350,6 +1891,8 @@ public class HomeActivity extends Activity {
   @Override
   protected void onResume() {
     super.onResume();
+    updateBillingViews();
+    refreshBillingAsync(false);
     ui.removeCallbacks(refresh);
     ui.post(refresh);
   }
@@ -1357,12 +1900,15 @@ public class HomeActivity extends Activity {
   @Override
   protected void onPause() {
     if (liveSupport != null) { liveSupport.dismiss(); liveSupport = null; }
+    if (billingDialog != null) { billingDialog.dismiss(); billingDialog = null; }
     ui.removeCallbacks(refresh);
     super.onPause();
   }
   @Override
   protected void onDestroy() {
     if (liveSupport != null) { liveSupport.dismiss(); liveSupport = null; }
+    if (billingDialog != null) { billingDialog.dismiss(); billingDialog = null; }
+    billingExecutor.shutdownNow();
     ui.removeCallbacksAndMessages(null);
     super.onDestroy();
   }

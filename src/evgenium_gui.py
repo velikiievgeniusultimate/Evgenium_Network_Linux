@@ -245,8 +245,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 token = encode_ui_payload(payload)
                 output = run_vpn(["ui", "action", "-"], secret_input=token)
                 reply = {"ok": True, "output": output}
-                if payload.get("action") == "token-save":
-                    reply["state"] = run_vpn_json(["ui", "state"])
+                if payload.get("action") in ("token-save", "billing-refresh"):
+                    state = run_vpn_json(["ui", "state"])
+                    state["public_port"] = self.server.public_port.status()
+                    reply["state"] = state
                 self._json(reply)
                 return
             if self.path == "/api/toggle":
