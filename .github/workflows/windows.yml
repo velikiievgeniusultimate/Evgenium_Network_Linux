@@ -113,12 +113,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          version=$(tr -d '\r\n' < windows/VERSION)
           before="${{ github.event.before }}"
           if [[ -z "$before" || "$before" =~ ^0+$ ]]; then
             before="HEAD^1"
           fi
-          if git diff --quiet "$before" "$GITHUB_SHA" -- windows/VERSION; then exit 0; fi
-          version=$(tr -d '\r\n' < windows/VERSION)
+          published=false
+          if gh release view "windows-v$version" --json isDraft --jq '.isDraft == false' 2>/dev/null | grep -qx true; then
+            published=true
+          fi
+          if [[ "$published" == true ]] && git diff --quiet "$before" "$GITHUB_SHA" -- windows/VERSION; then exit 0; fi
           channel="stable"
           if [[ "$version" == *-* ]]; then channel="experimental"; fi
           bash .github/scripts/publish-windows.sh windows-package "$GITHUB_SHA" --channel "$channel"

@@ -9,7 +9,6 @@ import (
 	"math/bits"
 	"net"
 	"net/netip"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
