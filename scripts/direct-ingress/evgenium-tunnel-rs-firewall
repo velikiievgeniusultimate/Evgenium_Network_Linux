@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Own exactly one targeted ingress rule in inet firewall input for evgenium-tunnel-rs (TCP 24583)."""
+import json
+import subprocess
+import sys
+
+TAG = "evgenium-tunnel-rs-hsvds"
+PORT = "24583"
+
+
+def run(*args, data=None):
+    return subprocess.run(args, input=data, text=True, capture_output=True, check=True, timeout=15)
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) == 2 else ""
+    if action not in ("open", "close"):
+        raise SystemExit("expected open|close")
+    rules = json.loads(run("nft", "-j", "-a", "list", "chain", "inet", "firewall", "input").stdout)["nftables"]
+    script = ""
+    for item in rules:
+        rule = item.get("rule", {})
+        if rule.get("comment") == TAG:
+            script += f"delete rule inet firewall input handle {rule['handle']}\n"
+    if action == "open":
+        script += (
+            f'insert rule inet firewall input tcp dport {PORT} ct state new '
+            f'limit rate 60/second burst 120 packets accept comment "{TAG}"\n'
+        )
+    if script:
+        run("nft", "-f", "-", data=script)
+
+
+if __name__ == "__main__":
+    main()

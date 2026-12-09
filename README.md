@@ -1,11 +1,12 @@
-# Evgenium Network Linux
+# EvgeniumVPN
 
-Linux **0.6.4**. Один VPN по клиентскому токену, основной вход через российский
+Linux **0.7.0**. Один VPN по клиентскому токену, основной вход через российский
 HSVDS с выходом в Эстонии. В GUI и CLI есть ручной выбор маршрута и «Автоматически». Автоматический режим
 один раз измеряет доступные пути и сохраняет порядок; каждое включение начинает
 с первого места, а при сбое пробуется следующий. Нет штрафов и исключения путей.
 «Восстановить» повторяет замер. Команды: `vpn route list`, `vpn route auto`,
-`vpn route ru-udp`, `vpn route ee-tls`, `vpn route ee-evgt`, `vpn route ee-evgt-ru`.
+`vpn route ru-udp`, `vpn route ee-tls`, `vpn route ee-evgt`, `vpn route ee-evgt-ru`,
+`vpn route ee-evgt-rs`, `vpn route ee-evgt-ru-rs`.
 [Резервирование и добровольные отчёты](RESILIENCE.md).
 
 ## Windows и iPhone
@@ -50,27 +51,29 @@ https://connect.velikiievgenius.com/
 
 ## Установка и обновление
 
-Поддерживаются Arch Linux и Fedora KDE на x86_64/aarch64; добавлен CLI для
-Debian 13 на riscv64 (StarFive RV64GC), без Qt и графической оболочки.
+Поддерживаются Arch Linux, Fedora и их производные (`ID_LIKE`: EndeavourOS, CachyOS,
+Manjaro, Nobara и др.) на x86_64/aarch64; добавлен CLI для Debian/Ubuntu и производных
+(включая Debian 13 на riscv64 StarFive RV64GC, Linux Mint, Pop!_OS), без Qt и графической оболочки.
 [Установка CLI на RISC-V и режим только выбранного трафика](docs/RISCV-CLI.md). Установщик ставит
 системные зависимости и проверенный локальный обработчик правил автоматически.
 Проверки на реальном компьютере выполнены на Arch x86_64; это не подтверждение
-работы каждой версии дистрибутивов и архитектур.
+ работы каждой версии дистрибутивов и архитектур.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/velikiievgeniusultimate/Evgenium_Network_Linux/main/install.sh | bash
 ```
 
-Для существующей установки:
+Для существующей установки (с выбором канала `stable` или `experimental`):
 
 ```bash
-vpn update
+vpn update --channel stable
+vpn update --channel experimental
 ```
 
 ### Восстановление сломанной установки
 
 Если после перехода с 0.2.x не запускается `vpn`, остался старый GUI или обновление
-прервалось, закройте окно Evgenium Network и выполните от обычного пользователя:
+прервалось, закройте окно EvgeniumVPN и выполните от обычного пользователя:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/velikiievgeniusultimate/Evgenium_Network_Linux/main/install.sh | bash -s -- --repair
@@ -94,7 +97,7 @@ CLI, GUI и уже установленный виджет. Токен, ключ
 номера версии. Если сам CLI повреждён, используйте команду `--repair` выше.
 Пользователям старого VLESS без клиентского токена нужно получить токен у владельца сети.
 
-Откройте Evgenium Network, вставьте токен клиента, нажмите «Подтвердить»,
+Откройте EvgeniumVPN, вставьте токен клиента, нажмите «Подтвердить»,
 затем «Подключить». Один токен принадлежит одному человеку и подходит для его
 устройств; ключ устройства создаётся на самом устройстве.
 

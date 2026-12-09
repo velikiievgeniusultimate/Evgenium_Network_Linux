@@ -1,32 +1,10 @@
 ﻿function Invoke-EvgApiJson($Session,[string]$Path,[int]$Seconds,[string]$Csrf='',[byte[]]$Body=$null) {
-    $request=[Net.HttpWebRequest]::Create($script:Api+$Path)
-    $request.AllowAutoRedirect=$false
-    $request.Timeout=$Seconds*1000
-    $request.ReadWriteTimeout=$Seconds*1000
-    $request.CookieContainer=$Session.Cookies
-    if($Session.Proxy){$request.Proxy=$null}else{$request.Proxy=[Net.WebRequest]::GetSystemWebProxy()}
-    if($null -ne $Body){
-        $request.Method='POST'
-        $request.Headers['X-CSRF-Token']=$Csrf
-        $request.ContentType='application/json'
-        $request.ContentLength=$Body.Length
-        $stream=$request.GetRequestStream()
-        try{$stream.Write($Body,0,$Body.Length)}finally{$stream.Dispose()}
-    }
-    $response=$request.GetResponse()
-    try {
-        if([int]$response.StatusCode -ne 200){throw 'Сервер отклонил запрос.'}
-        $stream=$response.GetResponseStream()
-        $buffer=New-Object byte[] 16384
-        $length=0
-        while($length -lt $buffer.Length){
-            $n=$stream.Read($buffer,$length,$buffer.Length-$length)
-            if(!$n){break}
-            $length+=$n
-        }
-        if($length -eq $buffer.Length){throw 'Слишком большой ответ сервера.'}
-        return ([Text.Encoding]::UTF8.GetString($buffer,0,$length) | ConvertFrom-Json)
-    }finally{$response.Dispose()}
+    $proxy=if($Session.Proxy){$null}else{[Net.WebRequest]::GetSystemWebProxy()}
+    $method=if($null -ne $Body){'POST'}else{'GET'}
+    $pump=if(Get-Command Get-EvgPump -ErrorAction SilentlyContinue){Get-EvgPump}else{$null}
+    $reply=[EvgeniumHttp]::RequestJson(($script:Api+$Path),$method,$Csrf,$Body,$Session.Cookies,$proxy,($Seconds*1000),$pump)
+    if($reply.StatusCode -ne 200){throw 'Сервер отклонил запрос.'}
+    return ($reply.Body | ConvertFrom-Json)
 }
 
 function Get-EvgSessionCsrf($Session) {
@@ -67,12 +45,17 @@ function Test-EvgWindowsPath([bool]$WithoutProxy) {
         $requests+=@{request=$request;task=$request.GetResponseAsync()}
     }
     $deadline=[Diagnostics.Stopwatch]::StartNew()
+    $pump=if(Get-Command Get-EvgPump -ErrorAction SilentlyContinue){Get-EvgPump}else{$null}
     $ok=@()
     try {
         foreach($item in $requests) {
             $valid=$false
             try {
-                if($item.task.Wait([Math]::Max(0,6000-[int]$deadline.ElapsedMilliseconds))) {
+                while(!$item.task.Wait(50)) {
+                    if($pump){& $pump}
+                    if($deadline.ElapsedMilliseconds -ge 6000){break}
+                }
+                if($item.task.IsCompleted) {
                     $response=$item.task.GetAwaiter().GetResult()
                     try {
                         $buffer=New-Object byte[] 2048

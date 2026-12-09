@@ -49,12 +49,12 @@ final class VpnWidgetState {
     if (visual == VisualState.CONNECTED) {
       String route = clean.startsWith("Подключено:") ? clean.substring("Подключено:".length()).trim() : "";
       String sub = route.isEmpty() ? "Соединение защищено" : route;
-      return new VpnWidgetState(visual, "Отключить", "Evgenium VPN", sub, "Отключить Evgenium VPN");
+      return new VpnWidgetState(visual, "Отключить", "EvgeniumVPN", sub, "Отключить EvgeniumVPN");
     }
     if (visual == VisualState.CONNECTING) {
       String sub = clean.isEmpty() ? "Подключение…" : clean;
-      return new VpnWidgetState(visual, "Отменить", "Evgenium VPN", sub, "Отменить подключение Evgenium VPN");
+      return new VpnWidgetState(visual, "Отменить", "EvgeniumVPN", sub, "Отменить подключение EvgeniumVPN");
     }
-    return new VpnWidgetState(visual, "Включить", "Evgenium VPN", "Отключено · нажмите для входа", "Включить Evgenium VPN");
+    return new VpnWidgetState(visual, "Включить", "EvgeniumVPN", "Отключено · нажмите для входа", "Включить EvgeniumVPN");
   }
 }

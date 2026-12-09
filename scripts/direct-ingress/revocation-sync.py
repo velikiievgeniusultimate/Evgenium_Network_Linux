@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Push public revocations through the pinned, forced-command SSH identity."""
+import contextlib
+import fcntl
 import json
 import subprocess
 import sys
@@ -36,12 +38,24 @@ def send_snapshot(body):
     raise RuntimeError('revocation_sync_failed')
 
 
+@contextlib.contextmanager
+def _shared_accounts_lock():
+    lock_path = Path('/var/lib/evgenium-enrollment/accounts.lock')
+    if not lock_path.exists():
+        yield
+        return
+    with lock_path.open('r') as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_SH)
+        yield
+
+
 def sync():
-    data = json.loads(Path('/var/lib/evgenium-enrollment/accounts.json').read_text())
-    disabled = sorted({d['identity'] for a in data.values() for d in a.get('devices', {}).values()
-                       if d.get('type', 'ikev2') == 'ikev2' and (not a.get('enabled') or d.get('disabled'))})
-    body = {'issued': int(time.time()), 'disabled': disabled,
-            'crl': Path('/etc/swanctl/x509crl/devices.pem').read_text()}
+    with _shared_accounts_lock():
+        data = json.loads(Path('/var/lib/evgenium-enrollment/accounts.json').read_text())
+        disabled = sorted({d['identity'] for a in data.values() for d in a.get('devices', {}).values()
+                           if d.get('type', 'ikev2') == 'ikev2' and (not a.get('enabled') or d.get('disabled'))})
+        crl_text = Path('/etc/swanctl/x509crl/devices.pem').read_text()
+    body = {'issued': int(time.time()), 'disabled': disabled, 'crl': crl_text}
     return send_snapshot(body)
 
 

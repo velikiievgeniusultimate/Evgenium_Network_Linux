@@ -310,8 +310,9 @@ def firewall(p,lan,uid):
  chain forward {{ type filter hook forward priority -30; policy drop;
   iifname "{tunnel.HOST}" ip saddr {tunnel.CLIENT} ip daddr {tunnel.SERVER} udp dport {tunnel.IKE_PORT} accept
   iifname "{tunnel.HOST}" ip saddr {tunnel.CLIENT} ip daddr 38.180.164.67 udp dport 443 accept
-  iifname "{tunnel.HOST}" ip saddr {tunnel.CLIENT} ip daddr 38.180.164.67 tcp dport {{ 24571, 24578 }} accept
+  iifname "{tunnel.HOST}" ip saddr {tunnel.CLIENT} ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
   iifname "{tunnel.HOST}" ip saddr {tunnel.CLIENT} ip daddr {tunnel.SERVER} tcp dport 24579 accept
+  iifname "{tunnel.HOST}" ip saddr {tunnel.CLIENT} ip daddr {tunnel.SERVER} tcp dport 24583 accept
   iifname "{tunnel.HOST}" ip saddr {tunnel.CLIENT} ip daddr {tunnel.SERVER} tcp dport 8443 accept
   oifname "{tunnel.HOST}" ip daddr {tunnel.CLIENT} ct state established,related accept
   iifname "waydroid0" meta nfproto ipv4 meta mark {DIRECT} accept
@@ -422,7 +423,8 @@ def apply():
   tunnel.command(['ip','route','replace','unreachable','default','metric','32760','table',table])
  for network in lan+['169.254.0.0/16','224.0.0.0/4']:
   tunnel.command(['ip','route','replace',network,'dev',route['dev'],'scope','link','table',PHYSICAL_TABLE])
- tunnel.command(['ip','route','replace','default','via',route['gateway'],'dev',route['dev'],'metric','10','table',PHYSICAL_TABLE])
+ via_args=['via',route['gateway']] if route.get('gateway') else []
+ tunnel.command(['ip','route','replace','default',*via_args,'dev',route['dev'],'metric','10','table',PHYSICAL_TABLE])
  tunnel.command(['ip','route','replace','default','via','172.29.247.2','dev',tunnel.FULL_HOST,'metric','10','table',VPN_TABLE])
  for priority,mark,table in [(76,DIRECT,PHYSICAL_TABLE),(77,VPN,VPN_TABLE)]:
   tunnel.command(['ip','rule','del','priority',priority,'fwmark',str(mark),'lookup',table],check=False)

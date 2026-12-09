@@ -2,11 +2,16 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $global:EvgeniumExitCode = 0
-$script:Version = '0.2.11'
+$script:Version = '0.3.0'
 $script:OperationMessage = ''
 $global:EvgeniumInstallerStarted = $false
+$script:GuiPumpActive = $false
 $script:Api = 'https://connect.velikiievgenius.com'
 $script:Manifest = 'https://raw.githubusercontent.com/velikiievgeniusultimate/Evgenium_Network_Linux/main/releases/windows/stable.json'
+$script:Manifests = @{
+    stable       = 'https://raw.githubusercontent.com/velikiievgeniusultimate/Evgenium_Network_Linux/main/releases/windows/stable.json'
+    experimental = 'https://raw.githubusercontent.com/velikiievgeniusultimate/Evgenium_Network_Linux/main/releases/windows/experimental.json'
+}
 $script:AppRoot = Join-Path $env:LOCALAPPDATA 'EvgeniumNetwork'
 $script:Data = Join-Path $script:AppRoot 'private'
 $script:Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -131,8 +136,15 @@ function Check-Key([string]$Key) {
     $bytes=[Convert]::FromBase64String($Key)
     return ($bytes.Length -eq 32 -and [Convert]::ToBase64String($bytes) -ceq $Key -and @($bytes | Where-Object { $_ -ne 0 }).Count -gt 0)
 }
+function Get-EvgPump {
+    if ($script:GuiPumpActive) { return [Action]{ [EvgeniumDesktop]::PumpEvents() } }
+    return $null
+}
 function Validate-Profile($Profile) {
-    if (!$Profile -or $Profile.schema -ne 1 -or !(Check-Key $Profile.public_key) -or $Profile.endpoint -ne '195.209.211.163:51820' -or $Profile.address -notmatch '^10\.78\.0\.([2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])/32$' -or $Profile.mtu -ne 1280) { throw 'Сервер вернул неподдерживаемый профиль. VPN не включён.' }
+    if (!$Profile -or $Profile.schema -ne 1 -or !(Check-Key $Profile.public_key) -or $Profile.endpoint -ne '195.209.211.163:51820' -or $Profile.mtu -ne 1280) { throw 'Сервер вернул неподдерживаемый профиль. VPN не включён.' }
+    $address=[string]$Profile.address
+    if ($address -match '^10\.78\.0\.[01]/32$' -or $address -eq '10.78.255.255/32') { throw 'Сервер вернул неподдерживаемый профиль. VPN не включён.' }
+    if ($address -notmatch '^10\.78\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})/32$' -or [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255) { throw 'Сервер вернул неподдерживаемый профиль. VPN не включён.' }
     if ((@($Profile.dns) -join ',') -ne '1.1.1.1,1.0.0.1' -or (@($Profile.allowed_ips).Count -ne 2 -or @($Profile.allowed_ips) -cnotcontains '0.0.0.0/0' -or @($Profile.allowed_ips) -cnotcontains '::/0')) { throw 'Профиль не содержит ожидаемую защиту трафика и DNS.' }
 }
 function Enroll($State) {
@@ -164,7 +176,7 @@ function Enroll($State) {
 function Invoke-Engine([string]$Arguments, [string]$InputText = '') {
     $exe=Join-Path $ExecutableDirectory 'EvgeniumEngine.exe'
     if (!(Test-Path -LiteralPath $exe)) { throw 'Сетевое ядро не найдено. Повторно запустите установщик.' }
-    $result=[EvgeniumProcess]::Run($exe,$Arguments,$InputText,30000)
+    $result=[EvgeniumProcess]::Run($exe,$Arguments,$InputText,30000,(Get-EvgPump))
     if ($result.ExitCode -ne 0) { throw ('Сетевое ядро: '+$result.Error) }
     return $result.Output
 }
@@ -185,9 +197,14 @@ function Tunnel-Running {
     return ($s -and $s.Status -eq 'Running')
 }
 function Get-LAN {
-    $default=Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Where-Object {$_.NextHop -ne '0.0.0.0' -and $_.InterfaceAlias -ne 'EvgeniumTunnel'} | Sort-Object RouteMetric | Select-Object -First 1
+    $default=Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+        Where-Object {$_.InterfaceAlias -ne 'EvgeniumTunnel' -and $_.State -eq 'Alive'} |
+        Sort-Object @{Expression={[uint64]$_.RouteMetric+[uint64]$_.InterfaceMetric}},@{Expression={if($_.NextHop -ne '0.0.0.0'){0}else{1}}} |
+        Select-Object -First 1
     if (!$default) { return @() }
-    return @(Get-NetIPAddress -InterfaceIndex $default.InterfaceIndex -AddressFamily IPv4 | Where-Object {$_.IPAddress -notmatch '^(127\.|169\.254\.)'} | ForEach-Object {$_.IPAddress+'/'+$_.PrefixLength})
+    return @(Get-NetIPAddress -InterfaceIndex $default.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object {$_.IPAddress -notmatch '^(127\.|169\.254\.)'} |
+        ForEach-Object {$_.IPAddress+'/'+$_.PrefixLength})
 }
 function Write-EngineConfig([switch]$Repair) {
     $state=Read-State
@@ -278,8 +295,10 @@ function Uninstall-App {
     $profiles=Get-CimInstance Win32_UserProfile | Where-Object {!$_.Special -and $_.SID -match '^S-1-5-21-' -and $_.LocalPath}
     foreach($profile in $profiles){
         $root=Join-Path $profile.LocalPath 'AppData\Local\EvgeniumNetwork'
-        $startup=Join-Path $profile.LocalPath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Evgenium Network.lnk'
-        foreach($path in @($root,$startup)){if(Test-Path -LiteralPath $path){Assert-SafeTree $path;Remove-Item -LiteralPath $path -Recurse -Force}}
+        $startupDir=Join-Path $profile.LocalPath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'
+        $startup=Join-Path $startupDir 'EvgeniumVPN.lnk'
+        $legacyStartup=Join-Path $startupDir 'Evgenium Network.lnk'
+        foreach($path in @($root,$startup,$legacyStartup)){if(Test-Path -LiteralPath $path){Assert-SafeTree $path;Remove-Item -LiteralPath $path -Recurse -Force}}
     }
     $root=Join-Path $env:ProgramData 'EvgeniumNetwork'
     if(Test-Path -LiteralPath $root){Assert-SafeTree $root;Remove-Item -LiteralPath $root -Recurse -Force}
@@ -298,34 +317,112 @@ function Self-Test {
     Validate-Profile ([pscustomobject]@{schema=1;public_key='AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=';endpoint='195.209.211.163:51820';address='10.78.0.2/32';dns=@('1.1.1.1','1.0.0.1');mtu=1280;allowed_ips=@('0.0.0.0/0','::/0')})
     $null=Invoke-Engine 'selftest'
 }
-function Validate-Manifest($Manifest) {
-    if ($Manifest.schema -ne 2 -or $Manifest.version -notmatch '^\d{1,3}\.\d{1,3}\.\d{1,3}$') { throw 'Некорректный манифест обновления.' }
-    $base='https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/windows-v' + $Manifest.version + '/Evgenium-Windows-' + $Manifest.version + '-x64'
-    if ($Manifest.installer_url -cne ($base+'-Setup.exe') -or $Manifest.installer_sha256 -notmatch '^[a-f0-9]{64}$' -or $Manifest.installer_size -lt 100000 -or $Manifest.installer_size -gt 100MB) { throw 'Манифест не содержит проверенный установщик Evgenium.' }
+function Compare-SemVer([string]$A, [string]$B) {
+    $pattern = '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:-([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*))?$'
+    if ($A -notmatch $pattern) { throw ('Некорректная версия: ' + $A) }
+    $aMaj = [int]$Matches[1]; $aMin = [int]$Matches[2]; $aPat = [int]$Matches[3]; $aPre = [string]$Matches[4]
+    if ($B -notmatch $pattern) { throw ('Некорректная версия: ' + $B) }
+    $bMaj = [int]$Matches[1]; $bMin = [int]$Matches[2]; $bPat = [int]$Matches[3]; $bPre = [string]$Matches[4]
+    foreach ($pair in @(@($aMaj,$bMaj),@($aMin,$bMin),@($aPat,$bPat))) {
+        if ($pair[0] -gt $pair[1]) { return 1 }
+        if ($pair[0] -lt $pair[1]) { return -1 }
+    }
+    if (!$aPre -and !$bPre) { return 0 }
+    if (!$aPre) { return 1 }
+    if (!$bPre) { return -1 }
+    $aParts = @($aPre.Split('.')); $bParts = @($bPre.Split('.'))
+    $limit = [Math]::Min($aParts.Count, $bParts.Count)
+    for ($i = 0; $i -lt $limit; $i++) {
+        $x = [string]$aParts[$i]; $y = [string]$bParts[$i]
+        if ($x -ceq $y) { continue }
+        $xNum = $x -match '^\d+$'; $yNum = $y -match '^\d+$'
+        if ($xNum -and $yNum) {
+            $xLen = $x.TrimStart('0').Length; $yLen = $y.TrimStart('0').Length
+            if ($xLen -ne $yLen) { return $(if ($xLen -gt $yLen) { 1 } else { -1 }) }
+            return [Math]::Sign([string]::CompareOrdinal($x.TrimStart('0'), $y.TrimStart('0')))
+        }
+        if ($xNum) { return -1 }
+        if ($yNum) { return 1 }
+        return [Math]::Sign([string]::CompareOrdinal($x, $y))
+    }
+    if ($aParts.Count -gt $bParts.Count) { return 1 }
+    if ($aParts.Count -lt $bParts.Count) { return -1 }
+    return 0
 }
-function Assert-Installer([string]$Path,$Manifest) {
-    Validate-Manifest $Manifest
+function Validate-Manifest($Manifest, [string]$ExpectedChannel = '') {
+    if (!$Manifest -or $Manifest.schema -ne 2 -or [string]$Manifest.version -notmatch '^\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?$') { throw 'Некорректный манифест обновления.' }
+    if ($ExpectedChannel -eq 'stable') {
+        if ($Manifest.version -match '-') { throw 'Стабильный канал не может содержать тестовую версию.' }
+        if ($Manifest.PSObject.Properties['prerelease'] -and [bool]$Manifest.prerelease) { throw 'Стабильный канал не может содержать тестовую сборку.' }
+        if ($Manifest.PSObject.Properties['channel'] -and $Manifest.channel -cne 'stable') { throw 'Манифест не относится к стабильному каналу.' }
+    } elseif ($ExpectedChannel -eq 'experimental') {
+        if ($Manifest.PSObject.Properties['channel'] -and $Manifest.channel -cne 'experimental') { throw 'Манифест не относится к экспериментальному каналу.' }
+    }
+    $base='https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/windows-v' + $Manifest.version + '/Evgenium-Windows-' + $Manifest.version + '-x64'
+    if ($Manifest.installer_url -cne ($base+'-Setup.exe') -or $Manifest.installer_sha256 -notmatch '^[a-f0-9]{64}$' -or $Manifest.installer_size -lt 100000 -or $Manifest.installer_size -gt 100MB) { throw 'Манифест не содержит проверенный установщик EvgeniumVPN.' }
+}
+function Assert-Installer([string]$Path,$Manifest,[string]$ExpectedChannel = '') {
+    Validate-Manifest $Manifest $ExpectedChannel
     if((Get-Item -LiteralPath $Path).Length -ne $Manifest.installer_size -or (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Manifest.installer_sha256){throw 'Контрольная сумма обновления не совпала. Текущая версия сохранена.'}
 }
-function Start-VerifiedInstaller($Manifest) {
-    Validate-Manifest $Manifest
+function Start-VerifiedInstaller($Manifest, $Window = $null, [string]$ExpectedChannel = '') {
+    Validate-Manifest $Manifest $ExpectedChannel
     Assert-NoReparse $script:AppRoot; Protect-Directory $script:AppRoot
     $downloads=Join-Path $script:AppRoot 'updates'; Protect-Directory $downloads
     # A new private directory prevents substitution of a predictable download path.
     $stage=Join-Path $downloads ([Guid]::NewGuid().ToString('N')); Protect-Directory $stage
     $installer=Join-Path $stage 'Setup.exe'; $started=$false
     try {
-        $null=Invoke-WebRequest -UseBasicParsing -Uri $Manifest.installer_url -OutFile $installer -TimeoutSec 180
-        Assert-Installer $installer $Manifest
+        $pump = Get-EvgPump
+        $onProgress = $null
+        if ($null -ne $Window) {
+            $verLabel = [string]$Manifest.version
+            $onProgress = [Action[long,long]]{
+                param([long]$downloaded, [long]$total)
+                if ($total -gt 0) {
+                    $pct = [int][Math]::Min(100, [Math]::Floor(($downloaded * 100.0) / $total))
+                    $doneMb = [Math]::Round($downloaded / 1MB, 1)
+                    $totalMb = [Math]::Round($total / 1MB, 1)
+                    $Window.SetUpdateStatus(('Загружаю обновление ' + $verLabel + ': ' + $pct + '% (' + $doneMb + ' / ' + $totalMb + ' МБ)…'), $pct)
+                } else {
+                    $doneMb = [Math]::Round($downloaded / 1MB, 1)
+                    $Window.SetUpdateStatus(('Загружаю обновление ' + $verLabel + ': ' + $doneMb + ' МБ…'), -2)
+                }
+            }.GetNewClosure()
+        }
+        [EvgeniumHttp]::DownloadFile($Manifest.installer_url, $installer, 180000, $onProgress, $pump)
+        if ($null -ne $Window) { $Window.SetUpdateStatus('Проверяю подлинность установщика…', -2) }
+        Assert-Installer $installer $Manifest $ExpectedChannel
         $null=Start-Process -FilePath $installer -ArgumentList '/SILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru
         $started=$true; $global:EvgeniumInstallerStarted=$true
-    } finally { if (!$started -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Recurse -Force } }
+    } finally {
+        if (!$started) {
+            if ($null -ne $Window) { $Window.SetUpdateStatus('', -1) }
+            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+        }
+    }
 }
-function Update-App([switch]$InstallCurrent) {
-    $manifest=Invoke-RestMethod -UseBasicParsing -Uri $script:Manifest -TimeoutSec 20
-    Validate-Manifest $manifest
-    if ([version]$manifest.version -lt [version]$script:Version) { throw 'В репозитории пока нет установщика этой версии. Повторите позже.' }
-    if (!$InstallCurrent -and [version]$manifest.version -eq [version]$script:Version) { Write-Output ('Установлена актуальная версия ' + $script:Version + '.'); return }
-    Start-VerifiedInstaller $manifest
-    Write-Output 'Обновление проверено. Приложение закроется и откроется после установки. На время перезапуска VPN защищённые подключения приостановятся.'
+function Update-App([ValidateSet('stable','experimental')][string]$Channel = 'stable', [switch]$InstallCurrent, $Window = $null) {
+    $uri=$script:Manifests[$Channel]
+    if (!$uri) { throw 'Неизвестный канал обновлений.' }
+    try {
+        if ($null -ne $Window) {
+            $channelLabel = if ($Channel -eq 'experimental') { 'экспериментальный' } else { 'стабильный' }
+            $Window.SetUpdateStatus(('Проверяю обновления (' + $channelLabel + ' канал)…'), -2)
+        }
+        $raw=[EvgeniumHttp]::GetString($uri, 20000, $true, (Get-EvgPump))
+        $manifest=$raw | ConvertFrom-Json
+        Validate-Manifest $manifest $Channel
+        $cmp = Compare-SemVer ([string]$manifest.version) $script:Version
+        if ($cmp -lt 0) { throw ('Установлена более новая версия (' + $script:Version + '), чем доступная в канале (' + $manifest.version + '). Понижение версии отменено.') }
+        if (!$InstallCurrent -and $cmp -eq 0) {
+            if ($null -ne $Window) { $Window.SetUpdateStatus('', -1) }
+            Write-Output ('Установлена актуальная версия ' + $script:Version + '.')
+            return
+        }
+        Start-VerifiedInstaller $manifest $Window $Channel
+        Write-Output 'Обновление проверено. Приложение закроется и откроется после установки. На время перезапуска VPN защищённые подключения приостановятся.'
+    } finally {
+        if (!$global:EvgeniumInstallerStarted -and $null -ne $Window) { $Window.SetUpdateStatus('', -1) }
+    }
 }

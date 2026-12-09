@@ -15,7 +15,7 @@ import sys
 import threading
 import urllib.parse
 
-APP_NAME = "Evgenium Network"
+APP_NAME = "EvgeniumVPN"
 VPN = "/usr/local/bin/vpn"
 HERE = pathlib.Path(__file__).resolve().parent
 QML_FILE = HERE / "evgenium_gui.qml"
@@ -214,7 +214,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 action = payload.get("action")
                 if action == "live-support":
                     command = ["/usr/bin/sudo","-n","/usr/local/sbin/vpnctl","internal-live-support"]
-                    for name, flag in (("x-terminal-emulator","-e"),("konsole","-e"),("gnome-terminal","--"),("xfce4-terminal","-x"),("xterm","-e")):
+                    for name, flag in (
+                        ("x-terminal-emulator", "-e"),
+                        ("ptyxis", "--"),
+                        ("kgx", "--"),
+                        ("konsole", "-e"),
+                        ("gnome-terminal", "--"),
+                        ("xfce4-terminal", "-x"),
+                        ("kitty", "--"),
+                        ("alacritty", "-e"),
+                        ("foot", "-e"),
+                        ("wezterm", "start", "--"),
+                        ("xterm", "-e"),
+                    ):
                         executable = shutil.which(name)
                         if executable:
                             subprocess.Popen([executable,flag,*command],start_new_session=True)
@@ -315,7 +327,7 @@ def self_test() -> int:
     qml = HERE / "evgenium_gui.qml"
     if qml.exists():
         text = qml.read_text(encoding="utf-8")
-        assert "Evgenium Network" in text
+        assert "EvgeniumVPN" in text
         assert "/api/running" in text
         assert "/api/action" in text
     print("evgenium-gui self-test OK")

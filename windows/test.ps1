@@ -7,9 +7,21 @@ if($env:OS -ne 'Windows_NT'){Write-Output 'PowerShell syntax PASS; Windows netwo
 . (Join-Path $PSScriptRoot 'Policy.ps1')
 function Reject($Block){$caught=$false;try{& $Block}catch{$caught=$true};if(!$caught){throw 'Expected rejection'}}
 Self-Test
-$good=[pscustomobject]@{schema=2;version='0.2.0';installer_url='https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/windows-v0.2.0/Evgenium-Windows-0.2.0-x64-Setup.exe';installer_sha256=('a'*64);installer_size=1000000}
-Validate-Manifest $good
+$baseProfile=[pscustomobject]@{schema=1;public_key='AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=';endpoint='195.209.211.163:51820';address='10.78.0.2/32';dns=@('1.1.1.1','1.0.0.1');mtu=1280;allowed_ips=@('0.0.0.0/0','::/0')}
+foreach($addr in @('10.78.0.2/32','10.78.0.255/32','10.78.1.0/32','10.78.1.1/32','10.78.255.254/32')){$p=$baseProfile.PSObject.Copy();$p.address=$addr;Validate-Profile $p}
+foreach($addr in @('10.78.0.0/32','10.78.0.1/32','10.78.255.255/32','10.78.1.2/24','10.78.01.2/32','10.79.0.2/32','10.78.1.2')){$p=$baseProfile.PSObject.Copy();$p.address=$addr;Reject{Validate-Profile $p}}
+if((Compare-SemVer '0.3.0' '0.3.1-exp.1') -ne -1 -or (Compare-SemVer '0.3.1-exp.1' '0.3.1-exp.2') -ne -1 -or (Compare-SemVer '0.3.1-exp.2' '0.3.1-exp.10') -ne -1 -or (Compare-SemVer '0.3.1-exp.10' '0.3.1-rc.1') -ne -1 -or (Compare-SemVer '0.3.1-rc.1' '0.3.1') -ne -1 -or (Compare-SemVer '0.3.1' '0.3.1-rc.1') -ne 1 -or (Compare-SemVer '0.3.0' '0.3.0') -ne 0){throw 'Compare-SemVer ordering failed'}
+if($script:Manifests['stable'] -notmatch '/releases/windows/stable\.json$' -or $script:Manifests['experimental'] -notmatch '/releases/windows/experimental\.json$'){throw 'Unexpected manifest channel URLs'}
+$good=[pscustomobject]@{schema=2;channel='stable';prerelease=$false;version='0.3.0';installer_url='https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/windows-v0.3.0/Evgenium-Windows-0.3.0-x64-Setup.exe';installer_sha256=('a'*64);installer_size=1000000}
+Validate-Manifest $good 'stable'
+$expGood=[pscustomobject]@{schema=2;channel='experimental';prerelease=$true;version='0.3.1-exp.1';installer_url='https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/windows-v0.3.1-exp.1/Evgenium-Windows-0.3.1-exp.1-x64-Setup.exe';installer_sha256=('b'*64);installer_size=1000000}
+Validate-Manifest $expGood 'experimental'
+Reject{Validate-Manifest $expGood 'stable'}
+$badPreStable=$good.PSObject.Copy();$badPreStable.prerelease=$true;Reject{Validate-Manifest $badPreStable 'stable'}
+$badChStable=$good.PSObject.Copy();$badChStable.channel='experimental';Reject{Validate-Manifest $badChStable 'stable'}
+$badChExp=$expGood.PSObject.Copy();$badChExp.channel='stable';Reject{Validate-Manifest $badChExp 'experimental'}
 foreach($entry in @(@('version','../../evil'),@('version','0.2.0;calc'),@('installer_url','https://evil.test/update.exe'),@('installer_sha256','abc'),@('installer_size',0),@('installer_size',200000000))){$bad=$good.PSObject.Copy();$bad.($entry[0])=$entry[1];Reject{Validate-Manifest $bad}}
+& { function Get-NetRoute { return $null }; $lan=@(Get-LAN); if($lan.Count -ne 0){throw 'Expected empty Get-LAN when route missing'} }
 $temp=Join-Path $env:RUNNER_TEMP ('evg-unit-'+[Guid]::NewGuid().ToString('N'));$null=New-Item -ItemType Directory $temp
 try{
  $path=Join-Path $temp 'setup.exe';[IO.File]::WriteAllBytes($path,(New-Object byte[] 100000));$manifest=$good.PSObject.Copy();$manifest.installer_size=100000;$manifest.installer_sha256=(Get-FileHash $path).Hash.ToLowerInvariant();Assert-Installer $path $manifest;[IO.File]::AppendAllText($path,'tampered');Reject{Assert-Installer $path $manifest}

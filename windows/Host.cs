@@ -34,7 +34,7 @@ internal static class Host {
                         try {using(var open=EventWaitHandle.OpenExisting("Local\\EvgeniumNetwork.Open")){open.Set();return 0;}}
                         catch(WaitHandleCannotBeOpenedException){Thread.Sleep(100);}
                     }
-                    MessageBox.Show("Evgenium ещё запускается. Повторите открытие через несколько секунд.", "Evgenium");return 0;
+                    MessageBox.Show("EvgeniumVPN ещё запускается. Повторите открытие через несколько секунд.", "EvgeniumVPN");return 0;
                 }
             }
             using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("Evgenium.ps1")))
@@ -54,12 +54,29 @@ internal static class Host {
                 } else {
                     foreach (var item in output) if (item != null) Console.WriteLine(item.ToString());
                 }
-                if (ps.InvocationStateInfo.State == PSInvocationState.Failed) throw new Exception("Evgenium could not complete the operation.");
+                if (ps.InvocationStateInfo.State == PSInvocationState.Failed) {
+                    Exception reason = ps.InvocationStateInfo.Reason;
+                    string detail = reason != null ? reason.Message : null;
+                    if (string.IsNullOrEmpty(detail) && ps.Streams.Error.Count > 0 && ps.Streams.Error[0] != null) {
+                        detail = ps.Streams.Error[0].ToString();
+                    }
+                    throw new Exception(string.IsNullOrEmpty(detail)
+                        ? "EvgeniumVPN could not complete the operation."
+                        : "EvgeniumVPN could not complete the operation: " + detail, reason);
+                }
                 var result = ps.Runspace.SessionStateProxy.GetVariable("EvgeniumExitCode");
                 return result == null ? 0 : Convert.ToInt32(result);
             }
-        } catch (Exception) {
-            if (command == "gui" || command == "widget" || command == "uninstall") MessageBox.Show("Не удалось запустить Evgenium. Нужны Windows 10/11 x64 и Windows PowerShell 5.1.", "Evgenium", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        } catch (Exception ex) {
+            Exception root = ex.GetBaseException();
+            Console.Error.WriteLine(root.GetType().Name + ": " + root.Message);
+            if (command == "gui" || command == "widget" || command == "uninstall") {
+                MessageBox.Show(
+                    "Не удалось запустить EvgeniumVPN. Нужны Windows 10/11 x64 и Windows PowerShell 5.1.\n\nПричина: " + root.Message,
+                    "EvgeniumVPN",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
             return 1;
         } finally { if (singleInstance != null) singleInstance.Dispose(); }
     }

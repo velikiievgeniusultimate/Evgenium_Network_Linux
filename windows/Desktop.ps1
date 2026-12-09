@@ -37,7 +37,12 @@ function Show-Gui([switch]$WidgetOnly) {
                 'rename' {Rename-Device $request.name; $window.SavedName()}
                 {$_ -in @('add','remove','base','route','bluestacks-russia')} {Change-Policy $action $request}
                 'option' {Set-Option $request.name ([bool]$request.value)}
-                'update' {$message=Update-App;if($global:EvgeniumInstallerStarted){$window.ExitApplication();return};[Windows.Forms.MessageBox]::Show(($message -join "`n"),'Evgenium')}
+                'update' {
+                    $channel=if($request.PSObject.Properties['channel'] -and $request.channel){[string]$request.channel}else{'stable'}
+                    $message=Update-App -Channel $channel -Window $window
+                    if($global:EvgeniumInstallerStarted){$window.ExitApplication();return}
+                    [Windows.Forms.MessageBox]::Show(($message -join "`n"),'EvgeniumVPN')
+                }
                 'zapret' {
                     $window.FinishReportProgress('Ищу компоненты Flowseal на локальных дисках…')
                     [EvgeniumDesktop]::PumpEvents()
@@ -70,10 +75,11 @@ function Show-Gui([switch]$WidgetOnly) {
     if(!(Get-Service -Name $script:EngineService -ErrorAction SilentlyContinue)){Restore-EvgProxy}
     $application=New-Object Windows.Application;$application.ShutdownMode='OnMainWindowClose'
     try {
+        $script:GuiPumpActive=$true
         Snapshot-Desktop $window
         $window.SetApps((ConvertTo-Json -InputObject @(Get-RunningApps) -Compress))
         $timer.Start();$null=$application.Run($window)
-    }finally{$timer.Stop();$closeEvent.Dispose();$openEvent.Dispose();$window.Dispose()}
+    }finally{$script:GuiPumpActive=$false;$timer.Stop();$closeEvent.Dispose();$openEvent.Dispose();$window.Dispose()}
 }
 function Test-Desktop {
     Add-Type -AssemblyName PresentationFramework

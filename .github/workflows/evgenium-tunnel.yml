@@ -2,10 +2,10 @@ name: EvgeniumTunnel prototype
 on:
   push:
     branches: [main]
-    paths: ['transport/evgenium-tunnel/**', '.github/workflows/evgenium-tunnel.yml']
+    paths: ['transport/evgenium-tunnel/**', 'transport/evgenium-tunnel-rs/**', '.github/workflows/evgenium-tunnel.yml']
   pull_request:
     branches: [main]
-    paths: ['transport/evgenium-tunnel/**', '.github/workflows/evgenium-tunnel.yml']
+    paths: ['transport/evgenium-tunnel/**', 'transport/evgenium-tunnel-rs/**', '.github/workflows/evgenium-tunnel.yml']
 permissions:
   contents: read
 jobs:
@@ -34,3 +34,38 @@ jobs:
         with:
           name: evgenium-tunnel-experimental
           path: transport/evgenium-tunnel/build/
+
+  rust-tunnel:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: transport/evgenium-tunnel-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, riscv64gc-unknown-linux-gnu
+      - name: Install cross-compilers
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all-targets
+      - name: Build Rust tunnel release binaries
+        run: |
+          mkdir -p build
+          cargo build --release --target x86_64-unknown-linux-gnu
+          cp target/x86_64-unknown-linux-gnu/release/evgenium-tunnel-rs build/evgenium-tunnel-rs-linux-amd64
+          CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+          cargo build --release --target aarch64-unknown-linux-gnu
+          cp target/aarch64-unknown-linux-gnu/release/evgenium-tunnel-rs build/evgenium-tunnel-rs-linux-arm64
+          CC_riscv64gc_unknown_linux_gnu=riscv64-linux-gnu-gcc \
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER=riscv64-linux-gnu-gcc \
+          cargo build --release --target riscv64gc-unknown-linux-gnu
+          cp target/riscv64gc-unknown-linux-gnu/release/evgenium-tunnel-rs build/evgenium-tunnel-rs-linux-riscv64
+          (cd build && sha256sum evgenium-tunnel-rs-linux-* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evgenium-tunnel-rs
+          path: transport/evgenium-tunnel-rs/build/

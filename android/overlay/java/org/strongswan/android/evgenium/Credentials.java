@@ -18,6 +18,7 @@ import javax.net.ssl.*;
 public final class Credentials {
   public static final String ALIAS = "evgenium-device-v2";
   public static final String RU = "195.209.211.163", EE = "38.180.164.67";
+  public static final String PORTAL = "connect.velikiievgenius.com";
   public static KeyStore store() throws Exception {
     KeyStore s = KeyStore.getInstance("AndroidKeyStore");
     s.load(null);
@@ -113,6 +114,88 @@ public static JSONObject request(
     conn.disconnect();
   }
 }
+private static boolean isPortalFallbackEligible(IOException e) {
+  String msg = e.getMessage();
+  return !"bootstrap_rejected".equals(msg) && !"HTTP_401".equals(msg) && !"HTTP_403".equals(msg);
+}
+private static HttpsURLConnection openPortalConnection(Context c, String path) throws IOException {
+  URL url = new URL("https://" + PORTAL + path);
+  HttpsURLConnection conn;
+  org.strongswan.android.logic.CharonVpnService vpn =
+      org.strongswan.android.logic.CharonVpnService.evgeniumInstance;
+  if (vpn != null) {
+    android.net.Network n = NetworkAccess.select(c);
+    if (n == null)
+      throw new IOException("portal_offline");
+    conn = (HttpsURLConnection) n.openConnection(url);
+  } else {
+    conn = (HttpsURLConnection) url.openConnection();
+  }
+  conn.setConnectTimeout(8000);
+  conn.setReadTimeout(10000);
+  conn.setInstanceFollowRedirects(false);
+  return conn;
+}
+private static String extractSessionCookie(List<String> cookies) {
+  if (cookies == null)
+    return null;
+  for (String raw : cookies) {
+    if (raw == null)
+      continue;
+    int semi = raw.indexOf(';');
+    String pair = semi >= 0 ? raw.substring(0, semi).trim() : raw.trim();
+    if (pair.startsWith("__Host-evg_connect=")) {
+      String val = pair.substring("__Host-evg_connect=".length()).trim();
+      if (!val.isEmpty())
+        return val;
+    }
+  }
+  return null;
+}
+private static JSONObject portalRequest(Context c, String path, JSONObject body) throws Exception {
+  if (!"/api/ikev2/enroll".equals(path) && !"/api/ikev2/device".equals(path))
+    throw new IOException("portal_path");
+  String sid;
+  String csrf;
+  HttpsURLConnection sessionConn = openPortalConnection(c, "/api/session");
+  sessionConn.setRequestMethod("GET");
+  try {
+    int code = sessionConn.getResponseCode();
+    if (code != 200)
+      throw new IOException("portal_session_http_" + code);
+    sid = extractSessionCookie(sessionConn.getHeaderFields().get("Set-Cookie"));
+    try (InputStream in = sessionConn.getInputStream()) {
+      csrf = new JSONObject(new String(read(in, 16384), StandardCharsets.UTF_8)).getString("csrf");
+    }
+  } finally {
+    sessionConn.disconnect();
+  }
+  if (sid == null || sid.isEmpty() || csrf == null || csrf.isEmpty())
+    throw new IOException("portal_session_invalid");
+  byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+  HttpsURLConnection postConn = openPortalConnection(c, path);
+  postConn.setRequestMethod("POST");
+  postConn.setDoOutput(true);
+  postConn.setRequestProperty("Content-Type", "application/json");
+  postConn.setRequestProperty("Cookie", "__Host-evg_connect=" + sid);
+  postConn.setRequestProperty("X-CSRF-Token", csrf);
+  postConn.setFixedLengthStreamingMode(payload.length);
+  try {
+    try (OutputStream out = postConn.getOutputStream()) {
+      out.write(payload);
+    }
+    int code = postConn.getResponseCode();
+    if (code == 401 || code == 403)
+      throw new IOException("HTTP_" + code);
+    if (code != 200)
+      throw new IOException("portal_http_" + code);
+    try (InputStream in = postConn.getInputStream()) {
+      return new JSONObject(new String(read(in, 65536), StandardCharsets.UTF_8));
+    }
+  } finally {
+    postConn.disconnect();
+  }
+}
 public static synchronized void ensureFresh(Context c) throws Exception {
   X509Certificate previous = certificate(c);
   long now = System.currentTimeMillis();
@@ -168,8 +251,16 @@ public static synchronized void enroll(Context c, String token) throws Exception
   byte[] csr = der(0x30, concat(info, alg, der(3, concat(new byte[] {0}, sig.sign()))));
   String pem = "-----BEGIN CERTIFICATE REQUEST-----\n" + Base64.encodeToString(csr, Base64.NO_WRAP)
       + "\n-----END CERTIFICATE REQUEST-----\n";
-  JSONObject response = request(c, RU, "/enroll",
-      new JSONObject().put("token", token).put("device", device).put("csr", pem), false);
+  JSONObject enrollBody = new JSONObject().put("token", token).put("device", device).put("csr", pem);
+  JSONObject response;
+  try {
+    response = request(c, RU, "/enroll", enrollBody, false);
+  } catch (IOException primaryError) {
+    if (!isPortalFallbackEligible(primaryError))
+      throw primaryError;
+    android.util.Log.w("Evgenium", "enroll_primary_failed_" + primaryError.getClass().getSimpleName());
+    response = portalRequest(c, "/api/ikev2/enroll", enrollBody);
+  }
   if (!response.optBoolean("ok"))
     throw new IOException("enrollment_rejected");
   JSONObject p = response.getJSONObject("profile");
@@ -247,8 +338,16 @@ public static String token(Context c) throws Exception {
 public static synchronized String rename(Context c, String name) throws Exception {
   name = UserInput.name(name);
   String device = c.getSharedPreferences("evgenium", 0).getString("device-v2", null);
-  JSONObject response = request(c, RU, "/device",
-      new JSONObject().put("token", token(c)).put("device", device).put("name", name), false);
+  JSONObject renameBody = new JSONObject().put("token", token(c)).put("device", device).put("name", name);
+  JSONObject response;
+  try {
+    response = request(c, RU, "/device", renameBody, false);
+  } catch (IOException primaryError) {
+    if (!isPortalFallbackEligible(primaryError))
+      throw primaryError;
+    android.util.Log.w("Evgenium", "rename_primary_failed_" + primaryError.getClass().getSimpleName());
+    response = portalRequest(c, "/api/ikev2/device", renameBody);
+  }
   if (!response.optBoolean("ok"))
     throw new IOException("rename_rejected");
   String actual = response.getJSONObject("device").getString("name");

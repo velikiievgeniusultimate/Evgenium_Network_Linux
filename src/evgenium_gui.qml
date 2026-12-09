@@ -10,7 +10,7 @@ C.ApplicationWindow {
     minimumWidth: 860
     minimumHeight: 580
     visible: true
-    title: "Evgenium Network"
+    title: "EvgeniumVPN"
     color: "#141217"
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowSystemMenuHint | Qt.WindowMinimizeButtonHint
 
@@ -47,6 +47,7 @@ C.ApplicationWindow {
     property bool busy: false
     property string errorText: ""
     property string pollErrorText: ""
+    property string updateStatusText: ""
     property var state: ({})
     property var runningApps: []
     property bool tokenEditing: false
@@ -198,6 +199,55 @@ C.ApplicationWindow {
                 FlatButton { label: "Закрыть"; onClicked: supportDialog.close() }
             }
             C.Label { visible: !root.state.active; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "Если защита блокирует сеть, отчёт останется локально до восстановления или явного отключения VPN."; color: root.textMuted }
+        }
+    }
+
+    C.Dialog {
+        id: updateDialog
+        title: "Канал обновлений"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(root.width - 60, 520)
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 14
+            C.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: root.textMain
+                text: "Выберите канал обновлений EvgeniumVPN. Стабильная версия рекомендуется для повседневной работы; экспериментальная получает новые функции раньше."
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                FlatButton {
+                    label: "Стабильная версия"
+                    primary: true
+                    enabledButton: !root.busy
+                    onClicked: {
+                        updateDialog.close()
+                        root.updateStatusText = ""
+                        root.action({action: "update", channel: "stable"}, function(reply) {
+                            root.updateStatusText = (reply && reply.output ? String(reply.output).trim() : "") || "Обновление завершено"
+                        })
+                    }
+                }
+                FlatButton {
+                    label: "Экспериментальная версия"
+                    enabledButton: !root.busy
+                    onClicked: {
+                        updateDialog.close()
+                        root.updateStatusText = ""
+                        root.action({action: "update", channel: "experimental"}, function(reply) {
+                            root.updateStatusText = (reply && reply.output ? String(reply.output).trim() : "") || "Обновление завершено"
+                        })
+                    }
+                }
+                FlatButton {
+                    label: "Отмена"
+                    onClicked: updateDialog.close()
+                }
+            }
         }
     }
 
@@ -398,7 +448,7 @@ ctx.restore()
         }
         C.Label {
             anchors { left: parent.left; leftMargin: 18; verticalCenter: parent.verticalCenter }
-            text: "EVGENIUM NETWORK"
+            text: "EVGENIUMVPN"
             color: root.textMuted
             font.pixelSize: 10
             font.letterSpacing: 1.6
@@ -470,7 +520,7 @@ ctx.restore()
                 spacing: 8
                 RibbonMark { Layout.preferredWidth: 42; Layout.preferredHeight: 50; Layout.topMargin: 8 }
                 C.Label { text: "EVGENIUM"; color: root.textMain; font.pixelSize: 21; font.bold: true; font.letterSpacing: 1.5; Layout.topMargin: 8 }
-                C.Label { text: "N E T W O R K"; color: root.textMuted; font.pixelSize: 10; Layout.bottomMargin: 28 }
+                C.Label { text: "V P N"; color: root.textMuted; font.pixelSize: 10; Layout.bottomMargin: 28 }
                 NavButton { label: "VPN"; shortLabel: "VPN"; index: 0 }
                 NavButton { label: "Приложения"; shortLabel: "APP"; index: 1; onClicked: root.refreshRunning() }
                 NavButton { label: "Сайты и IP"; shortLabel: "NET"; index: 2 }
@@ -626,7 +676,14 @@ ctx.restore()
                         FlatButton { label: "Отчёт для поддержки"; enabledButton: !root.busy && !root.state.connecting; onClicked: root.action({action:"report-preview"},function(reply){
                             var report=JSON.parse(reply.output);root.reportId=report.report_id;root.reportText=JSON.stringify(report,null,2);reportConsent.checked=false;supportDialog.open()
                         }) }
-                        FlatButton { label: "Проверить обновления"; enabledButton: !root.busy; onClicked: root.action({action: "update"}) }
+                        FlatButton { label: "Проверить обновления"; enabledButton: !root.busy; onClicked: { root.errorText = ""; updateDialog.open() } }
+                        C.Label {
+                            Layout.fillWidth: true
+                            visible: Boolean(root.updateStatusText)
+                            text: root.updateStatusText
+                            color: root.good
+                            wrapMode: Text.Wrap
+                        }
                     }
                     ColumnLayout {
                         visible: root.pageIndex >= 1 && root.pageIndex <= 4

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,14 +9,11 @@ import (
 	"math/bits"
 	"net"
 	"net/netip"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // One authenticated WG session survives carrier changes. All carriers return
@@ -40,23 +36,120 @@ type packetBridge struct {
 	closed      bool
 }
 
-// Query the original default routes, explicitly excluding our TUN. A best-route
-// lookup after activation would select the TUN again and recursively eat WG.
-func physicalIndex() (uint32, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	command := `$ErrorActionPreference='Stop'; $r=Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | Where-Object {$_.InterfaceAlias -ne 'EvgeniumTunnel' -and $_.State -eq 'Alive'} | Sort-Object @{Expression={$_.RouteMetric+$_.InterfaceMetric}} | Select-Object -First 1; if(!$r){exit 2}; [Console]::Write($r.InterfaceIndex)`
-	cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	out, e := cmd.Output()
-	if e != nil {
-		return 0, fmt.Errorf("physical_route: %w", e)
+var (
+	iphlpapi               = windows.NewLazySystemDLL("iphlpapi.dll")
+	procGetIpForwardTable2 = iphlpapi.NewProc("GetIpForwardTable2")
+	procFreeMibTable       = iphlpapi.NewProc("FreeMibTable")
+)
+
+type rawSockaddrInet struct {
+	Family uint16
+	Data   [26]byte
+}
+
+type ipAddressPrefix struct {
+	Prefix       rawSockaddrInet
+	PrefixLength uint8
+	_            [3]byte
+}
+
+type mibIpForwardRow2 struct {
+	InterfaceLuid        uint64
+	InterfaceIndex       uint32
+	DestinationPrefix    ipAddressPrefix
+	NextHop              rawSockaddrInet
+	SitePrefixLength     uint8
+	_                    [3]byte
+	ValidLifetime        uint32
+	PreferredLifetime    uint32
+	Metric               uint32
+	Protocol             uint32
+	Loopback             uint8
+	AutoconfigureAddress uint8
+	Publish              uint8
+	Immortal             uint8
+	Age                  uint32
+	Origin               uint32
+}
+
+type mibIpForwardTable2 struct {
+	NumEntries uint32
+	_          uint32
+	Table      [1]mibIpForwardRow2
+}
+
+func listAdapters() ([]adapterCandidate, error) {
+	const flags = windows.GAA_FLAG_SKIP_ANYCAST | windows.GAA_FLAG_SKIP_MULTICAST | windows.GAA_FLAG_SKIP_DNS_SERVER
+	size := uint32(16 * 1024)
+	for attempt := 0; attempt < 5; attempt++ {
+		buf := make([]byte, size)
+		aa := (*windows.IpAdapterAddresses)(unsafe.Pointer(&buf[0]))
+		err := windows.GetAdaptersAddresses(windows.AF_INET, flags, 0, aa, &size)
+		if err == nil {
+			adapters := []adapterCandidate{}
+			for cur := aa; cur != nil; cur = cur.Next {
+				adapters = append(adapters, adapterCandidate{
+					Index:  cur.IfIndex,
+					Luid:   cur.Luid,
+					Alias:  windows.UTF16PtrToString(cur.FriendlyName),
+					IfType: cur.IfType,
+					OperUp: cur.OperStatus == windows.IfOperStatusUp,
+					Metric: cur.Ipv4Metric,
+				})
+			}
+			return adapters, nil
+		}
+		if !errors.Is(err, windows.ERROR_BUFFER_OVERFLOW) || size == 0 {
+			return nil, fmt.Errorf("physical_adapters: %w", err)
+		}
 	}
-	index, e := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 32)
-	if e != nil || index == 0 {
+	return nil, errors.New("physical_adapters_overflow")
+}
+
+// Query the original default routes via Win32 IP Helper API, explicitly excluding our TUN.
+// A best-route lookup after activation would select the TUN again and recursively eat WG.
+func physicalIndex() (uint32, error) {
+	var table *mibIpForwardTable2
+	r, _, _ := procGetIpForwardTable2.Call(uintptr(windows.AF_INET), uintptr(unsafe.Pointer(&table)))
+	if r != 0 {
+		return 0, fmt.Errorf("physical_route: %w", windows.Errno(r))
+	}
+	if table == nil {
 		return 0, errors.New("physical_route_missing")
 	}
-	return uint32(index), nil
+	defer procFreeMibTable.Call(uintptr(unsafe.Pointer(table)))
+	if table.NumEntries == 0 {
+		return 0, errors.New("physical_route_missing")
+	}
+	rows := unsafe.Slice(&table.Table[0], table.NumEntries)
+	routes := make([]routeCandidate, 0, len(rows))
+	for _, row := range rows {
+		var dest [4]byte
+		if row.DestinationPrefix.Prefix.Family == windows.AF_INET {
+			copy(dest[:], row.DestinationPrefix.Prefix.Data[2:6])
+		}
+		var nextHop [4]byte
+		hasNextHop := false
+		if row.NextHop.Family == windows.AF_INET {
+			copy(nextHop[:], row.NextHop.Data[2:6])
+			hasNextHop = nextHop != [4]byte{}
+		}
+		routes = append(routes, routeCandidate{
+			IfIndex:    row.InterfaceIndex,
+			IfLuid:     row.InterfaceLuid,
+			DestIPv4:   dest,
+			PrefixLen:  row.DestinationPrefix.PrefixLength,
+			HasNextHop: hasNextHop,
+			Metric:     row.Metric,
+			Loopback:   row.Loopback != 0,
+		})
+	}
+	adapters, err := listAdapters()
+	if err != nil {
+		return 0, err
+	}
+	excludedLuid, _ := tunnelLUID()
+	return selectPhysicalIndex(routes, adapters, excludedLuid)
 }
 func nativeUDP() (*net.UDPConn, error) {
 	index, e := physicalIndex()
@@ -338,9 +431,6 @@ func loopbackName() string {
 	return "Loopback Pseudo-Interface 1"
 }
 
-var _ = fmt.Sprint
-var _ = os.ErrNotExist
-
 func physicalLAN() ([]string, error) {
 	index, e := physicalIndex()
 	if e != nil {
@@ -360,7 +450,7 @@ func physicalLAN() ([]string, error) {
 		if e != nil || !p.Addr().Is4() || p.Bits() == 0 || p.Addr().IsLoopback() || p.Addr().IsLinkLocalUnicast() {
 			continue
 		}
-		if p.Overlaps(netip.MustParsePrefix("10.78.0.0/24")) || p.Overlaps(netip.MustParsePrefix("198.18.254.0/30")) {
+		if overlapsReservedVPN(p) {
 			continue
 		}
 		result = append(result, p.Masked().String())

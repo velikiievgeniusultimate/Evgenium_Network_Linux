@@ -1,6 +1,9 @@
 name: Android lab build
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android-lab.yml']
   pull_request:
     paths: ['android/**', '.github/workflows/android-lab.yml']
 permissions:
@@ -23,6 +26,8 @@ jobs:
       - name: Install pinned Android toolchain
         run: |
           sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'build-tools;36.0.0' 'ndk;27.3.13750724'
+      - name: Run M5 Android contract tests
+        run: python3 -m unittest android/tests/test_android_m5_contracts.py -v
       - name: Build all supported ABIs and run unit tests
         run: ./android/build.sh
       - uses: actions/upload-artifact@v4

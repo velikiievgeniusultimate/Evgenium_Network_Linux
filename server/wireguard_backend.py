@@ -9,6 +9,8 @@ import subprocess
 import time
 
 CONFIG = Path('/etc/evgenium-wireguard/config.json')
+SUBNETS = ('10.78.0.0/24', '10.78.0.0/16')
+WG_POOL = ipaddress.ip_network('10.78.0.0/16')
 
 
 def public_key(value):
@@ -33,7 +35,7 @@ def config():
         raise RuntimeError('wireguard_configuration')
     if not 1 <= int(endpoint.rsplit(':', 1)[1]) <= 65535:
         raise RuntimeError('wireguard_configuration')
-    if value.get('subnet') != '10.78.0.0/24':
+    if value.get('subnet') not in SUBNETS:
         raise RuntimeError('wireguard_configuration')
     return value
 
@@ -43,7 +45,7 @@ def address(value):
         parsed = ipaddress.ip_interface(value)
     except (ValueError, TypeError):
         raise ValueError('invalid_peer_address') from None
-    if parsed.network.prefixlen != 32 or parsed.ip not in ipaddress.ip_network('10.78.0.0/24') or int(parsed.ip) & 255 in (0, 1, 255):
+    if parsed.network.prefixlen != 32 or parsed.ip not in WG_POOL or int(parsed.ip) & 255 in (0, 255) or str(parsed.ip) == '10.78.0.1':
         raise ValueError('invalid_peer_address')
     return str(parsed)
 
@@ -67,13 +69,37 @@ def remove_peer(record):
 
 
 def allocate_address(data):
-    # Tombstones reserve their addresses, preventing an old profile from sharing
-    # an address with a new identity after a partial or retried revocation.
+    # Tombstones reserve their addresses while fresh /24 and /16 slots exist,
+    # preventing an old profile from sharing an address with a new identity.
     used = {d.get('address') for a in data.values() for d in a.get('devices', {}).values() if d.get('type') == 'wireguard'}
     for number in range(2, 255):
         candidate = f'10.78.0.{number}/32'
         if candidate not in used:
             return candidate
+    for third in range(1, 255):
+        for host in range(1, 255):
+            candidate = f'10.78.{third}.{host}/32'
+            if candidate not in used:
+                return candidate
+    active_or_pending = set()
+    for account in data.values():
+        acc_live = bool(account.get('enabled')) and not account.get('deleted')
+        acc_pending = bool(account.get('delete_pending'))
+        for d in account.get('devices', {}).values():
+            if d.get('type') != 'wireguard':
+                continue
+            dev_pending = bool(d.get('enroll_pending') or d.get('revoke_pending'))
+            if (acc_live and not d.get('disabled')) or acc_pending or dev_pending:
+                active_or_pending.add(d.get('address'))
+    for number in range(2, 255):
+        candidate = f'10.78.0.{number}/32'
+        if candidate not in active_or_pending:
+            return candidate
+    for third in range(1, 255):
+        for host in range(1, 255):
+            candidate = f'10.78.{third}.{host}/32'
+            if candidate not in active_or_pending:
+                return candidate
     raise PermissionError('address_pool_full')
 
 

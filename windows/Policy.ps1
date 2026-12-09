@@ -66,7 +66,10 @@ function Set-Option([string]$Name,[bool]$Value) {
     if ($Name -notin @('widget','startup')) {throw 'Неизвестная настройка.'}
     $o=Read-Options; $o.$Name=$Value
     if ($Name -eq 'startup') {
-        $path=Join-Path ([Environment]::GetFolderPath('Startup')) 'Evgenium Network.lnk'
+        $startupDir=[Environment]::GetFolderPath('Startup')
+        $path=Join-Path $startupDir 'EvgeniumVPN.lnk'
+        $legacyPath=Join-Path $startupDir 'Evgenium Network.lnk'
+        if(Test-Path -LiteralPath $legacyPath){Remove-Item -LiteralPath $legacyPath -Force}
         if($Value){$shell=New-Object -ComObject WScript.Shell;$link=$shell.CreateShortcut($path);$link.TargetPath=Join-Path $ExecutableDirectory 'Evgenium.exe';$link.Arguments='--command widget';$link.WorkingDirectory=$ExecutableDirectory;$link.Save()}
         elseif(Test-Path -LiteralPath $path){Remove-Item -LiteralPath $path -Force}
     }

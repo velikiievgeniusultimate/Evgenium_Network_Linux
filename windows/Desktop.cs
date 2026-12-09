@@ -40,7 +40,8 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
  public readonly EvgeniumPort PublicPort=new EvgeniumPort();
  private TextBox portAddress;
  private Button openPort,closePort,copyPort;
- private ProgressBar reportBar;
+ private ProgressBar reportBar,updateBar;
+ private TextBlock updateStatus;
  private readonly DispatcherTimer reportTimer=new DispatcherTimer();
  private readonly System.Diagnostics.Stopwatch reportClock=new System.Diagnostics.Stopwatch();
  private string reportLabel="";
@@ -53,14 +54,16 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
  private TextBlock russiaStatus;
  private static readonly Brush Bg=BrushOf("#141217"),Surface=BrushOf("#211c24"),Accent=BrushOf("#ff586d"),Muted=BrushOf("#baa8af"),Main=BrushOf("#fff1e9"),BorderBrushColor=BrushOf("#48303c");
  public EvgeniumDesktop(){
-  Title="Evgenium Network";Width=1040;Height=740;MinWidth=860;MinHeight=580;Background=Bg;Foreground=Main;FontFamily=new FontFamily("Segoe UI");FontSize=13;WindowStartupLocation=WindowStartupLocation.CenterScreen;
+  Title="EvgeniumVPN";Width=1040;Height=740;MinWidth=860;MinHeight=580;Background=Bg;Foreground=Main;FontFamily=new FontFamily("Segoe UI");FontSize=13;WindowStartupLocation=WindowStartupLocation.CenterScreen;
   reportTimer.Interval=TimeSpan.FromSeconds(1);reportTimer.Tick+=(sender,args)=>PaintReportProgress();
   WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.CanResize;UseLayoutRounding=true;SnapsToDevicePixels=true;
   WindowChrome.SetWindowChrome(this,new WindowChrome{CaptionHeight=38,ResizeBorderThickness=new Thickness(6),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(8),UseAeroCaptionButtons=false});
   using(var stream=Resource("Desktop.xaml"))visual=(Border)XamlReader.Load(stream);Content=visual;
   cards=Find<StackPanel>("cards");navigation=Find<StackPanel>("navigation");pageTitle=Find<TextBlock>("pageTitle");breadcrumb=Find<TextBlock>("breadcrumb");sideStatus=Find<TextBlock>("sideStatus");startup=Find<CheckBox>("startupOption");
   using(var stream=Resource("app-256.png")){var image=new BitmapImage();image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;image.StreamSource=stream;image.EndInit();image.Freeze();Icon=image;Find<Image>("brandMark").Source=image;}
-  Find<TextBlock>("versionLabel").Text="Windows "+Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+  var infoAttr=Attribute.GetCustomAttribute(Assembly.GetExecutingAssembly(),typeof(AssemblyInformationalVersionAttribute)) as AssemblyInformationalVersionAttribute;
+  string displayVersion=infoAttr!=null&&!string.IsNullOrEmpty(infoAttr.InformationalVersion)?infoAttr.InformationalVersion:Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+  Find<TextBlock>("versionLabel").Text="Windows "+displayVersion;
   Find<Button>("closeWindow").Click+=(s,e)=>Close();Find<Button>("minimizeWindow").Click+=(s,e)=>WindowState=WindowState.Minimized;
   startup.Checked+=(s,e)=>OptionChanged();startup.Unchecked+=(s,e)=>OptionChanged();
   string[] labels={"VPN","Приложения","Сайты и IP","Порты","DNS","Открыть порт"},badges={"VPN","APP","NET","PRT","DNS","WAN"};
@@ -70,8 +73,8 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
    var label=Text(labels[i],14);label.Margin=new Thickness(11,0,0,0);Grid.SetColumn(label,1);row.Children.Add(label);
    var button=new Button{Content=row,Height=48,Margin=new Thickness(0,0,0,4),Padding=new Thickness(12,0,12,0),BorderThickness=new Thickness(0),HorizontalContentAlignment=HorizontalAlignment.Stretch,Tag=badge};button.Click+=(s,e)=>Navigate(index);System.Windows.Automation.AutomationProperties.SetName(button,labels[i]);navigation.Children.Add(button);navButtons.Add(button);
   }
-  var menu=new Forms.ContextMenuStrip();menu.Items.Add("Открыть Evgenium",null,(s,e)=>OpenMain());menu.Items.Add("Подключить / отключить",null,(s,e)=>Send("toggle",null));menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add("Закрыть приложение",null,(s,e)=>ExitApplication());
-  using(var stream=Resource("Evgenium.ico"))tray.Icon=new System.Drawing.Icon(stream);tray.Text="Evgenium Network";tray.ContextMenuStrip=menu;tray.Visible=true;tray.DoubleClick+=(s,e)=>OpenMain();
+  var menu=new Forms.ContextMenuStrip();menu.Items.Add("Открыть EvgeniumVPN",null,(s,e)=>OpenMain());menu.Items.Add("Подключить / отключить",null,(s,e)=>Send("toggle",null));menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add("Закрыть приложение",null,(s,e)=>ExitApplication());
+  using(var stream=Resource("Evgenium.ico"))tray.Icon=new System.Drawing.Icon(stream);tray.Text="EvgeniumVPN";tray.ContextMenuStrip=menu;tray.Visible=true;tray.DoubleClick+=(s,e)=>OpenMain();
   Closing+=(s,e)=>{if(!AllowExit){e.Cancel=true;Hide();}};Closed+=(s,e)=>{IsDisposed=true;PublicPort.Dispose();tray.Dispose();};
   SourceInitialized+=(s,e)=>InitializeChrome();Navigate(0);
  }
@@ -91,9 +94,9 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
  public void Navigate(int index){
   page=index;bool previous=Refreshing;Refreshing=true;
   try{
-   cards.Children.Clear();deviceCard=null;statusText=null;connectionTitle=null;tokenInput=null;nameInput=null;tokenHint=null;tokenSave=null;deviceSave=null;route=null;toggle=null;resultText=null;exceptions=null;baseRules=null;blueStacksRussia=null;russiaStatus=null;
+   cards.Children.Clear();deviceCard=null;statusText=null;connectionTitle=null;tokenInput=null;nameInput=null;tokenHint=null;tokenSave=null;deviceSave=null;route=null;toggle=null;resultText=null;exceptions=null;baseRules=null;blueStacksRussia=null;russiaStatus=null;updateStatus=null;updateBar=null;
    for(int i=0;i<navButtons.Count;i++){bool selected=i==page;navButtons[i].Background=selected?BrushOf("#3a202d"):Brushes.Transparent;((Border)navButtons[i].Tag).Background=selected?Accent:BrushOf("#302330");}
-   pageTitle.Text=new[]{"Ваш VPN","Исключения приложений","Сайты и IP","Исключения портов","DNS","Открыть порт"}[page];breadcrumb.Text="EVGENIUM  /  "+new[]{"ПОДКЛЮЧЕНИЕ","ПРИЛОЖЕНИЯ","САЙТЫ И IP","ПОРТЫ","DNS","ВХОДЯЩИЕ ПОДКЛЮЧЕНИЯ"}[page];
+   pageTitle.Text=new[]{"Ваш VPN","Исключения приложений","Сайты и IP","Исключения портов","DNS","Открыть порт"}[page];breadcrumb.Text="EVGENIUMVPN  /  "+new[]{"ПОДКЛЮЧЕНИЕ","ПРИЛОЖЕНИЯ","САЙТЫ И IP","ПОРТЫ","DNS","ВХОДЯЩИЕ ПОДКЛЮЧЕНИЯ"}[page];
    statusText=Text("",13);statusText.Foreground=Muted;Card("").Children.Add(statusText);
    if(page==0)BuildVpn();else if(page==5)BuildPublicPort();else BuildExceptions();ApplySnapshot();Find<ScrollViewer>("pageScroll").ScrollToTop();
   }finally{Refreshing=previous;}
@@ -116,8 +119,33 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
   support.Children.Add(Button("Поиск и устранение Zapret",()=>Send("zapret",null),false));
   support.Children.Add(Button("Открыть живую заявку",()=>Send("live-support",null),false));
   PaintReportProgress();
-  Card("").Children.Add(Actions(Button("Проверить обновления",()=>Send("update",null),false)));
+  var updates=Card("");
+  updates.Children.Add(Actions(Button("Проверить обновления",()=>{string channel=ChooseUpdateChannel();if(channel!=null)Send("update",new{channel=channel});},false)));
+  updateStatus=Text("",13);updateStatus.Name="updateStatusText";updateStatus.Foreground=Muted;updateStatus.Margin=new Thickness(0,6,0,4);updateStatus.Visibility=Visibility.Collapsed;updates.Children.Add(updateStatus);
+  updateBar=new ProgressBar{Minimum=0,Maximum=100,Height=6,Foreground=Accent,Visibility=Visibility.Collapsed};Accessible(updateBar,"Ход загрузки обновления");updates.Children.Add(updateBar);
   resultText=Text("",13);resultText.Foreground=Muted;Card("Результат").Children.Add(resultText);
+ }
+ private string ChooseUpdateChannel(){
+  string selected=null;
+  var dialog=new Window{
+   Title="Канал обновлений",Owner=this,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+   ResizeMode=ResizeMode.NoResize,SizeToContent=SizeToContent.WidthAndHeight,
+   WindowStyle=WindowStyle.ToolWindow,Background=Bg,Foreground=Main,
+   FontFamily=FontFamily,FontSize=13
+  };
+  var root=new StackPanel{Margin=new Thickness(20),MaxWidth=460};
+  var heading=Text("Выберите канал обновлений",16);heading.FontWeight=FontWeights.SemiBold;heading.Margin=new Thickness(0,0,0,8);
+  var desc=Text("Стабильная версия — проверенные релизы. Экспериментальная версия — ранние тестовые сборки.",13);desc.Foreground=Muted;desc.Margin=new Thickness(0,0,0,16);
+  var stableBtn=Button("Стабильная версия",()=>{selected="stable";dialog.DialogResult=true;},true);
+  stableBtn.Name="stableChannelButton";stableBtn.Padding=new Thickness(16,10,16,10);stableBtn.MinHeight=40;
+  var expBtn=Button("Экспериментальная версия",()=>{selected="experimental";dialog.DialogResult=true;},false);
+  expBtn.Name="experimentalChannelButton";expBtn.Background=BrushOf("#29202b");expBtn.Foreground=Main;expBtn.BorderBrush=BorderBrushColor;expBtn.BorderThickness=new Thickness(1);expBtn.Padding=new Thickness(16,10,16,10);expBtn.MinHeight=40;
+  var cancelBtn=Button("Отмена",()=>{dialog.DialogResult=false;},false);
+  cancelBtn.Background=BrushOf("#29202b");cancelBtn.Foreground=Muted;cancelBtn.BorderBrush=BorderBrushColor;cancelBtn.BorderThickness=new Thickness(1);cancelBtn.Padding=new Thickness(14,10,14,10);cancelBtn.MinHeight=40;
+  root.Children.Add(heading);root.Children.Add(desc);root.Children.Add(Actions(stableBtn,expBtn,cancelBtn));
+  dialog.Content=root;
+  dialog.ShowDialog();
+  return selected;
  }
  private void BuildPublicPort(){
   var box=Card("Публичный адрес HSVDS");
@@ -207,7 +235,16 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
  public void RefreshPolicy(){bool previous=Refreshing;Refreshing=true;try{if(page>0)FillPolicyList();if(exceptionInput!=null)exceptionInput.Clear();}finally{Refreshing=previous;}}
  public void SetApps(string text){apps=AsArray(json.DeserializeObject(text));FillApps();}
  private void FillApps(){if(running==null)return;running.Items.Clear();foreach(var v in apps){var a=Map(v);running.Items.Add(new AppItem{Name=TextOf(a,"name"),Path=TextOf(a,"exe")});}if(running.Items.Count>0)running.SelectedIndex=0;}
- public void SetError(string message){lastError=message;if(statusText!=null){statusText.Text=message;statusText.Foreground=BrushOf("#ffad9e");}if(!IsVisible)tray.ShowBalloonTip(5000,"Evgenium",message,Forms.ToolTipIcon.Warning);}
+ public void SetError(string message){lastError=message;if(statusText!=null){statusText.Text=message;statusText.Foreground=BrushOf("#ffad9e");}if(!IsVisible)tray.ShowBalloonTip(5000,"EvgeniumVPN",message,Forms.ToolTipIcon.Warning);}
+ public void SetUpdateStatus(string message,int percent){
+  if(updateStatus==null||updateBar==null)return;
+  if(string.IsNullOrEmpty(message)){ShowElement(updateStatus,false);ShowElement(updateBar,false);updateStatus.Text="";return;}
+  ShowElement(updateStatus,true);updateStatus.Text=message;
+  if(percent>=0){updateBar.IsIndeterminate=false;updateBar.Value=Math.Min(100,percent);ShowElement(updateBar,true);}
+  else if(percent==-2){updateBar.IsIndeterminate=true;ShowElement(updateBar,true);}
+  else{ShowElement(updateBar,false);}
+  PumpEvents();
+ }
  public void SetReportProgress(string label,int step,int total,int seconds){
   reportLabel=label;reportStep=step;reportSteps=total;reportSeconds=seconds;reportClock.Restart();
   reportTimer.Start();PaintReportProgress();
@@ -230,6 +267,14 @@ public sealed class EvgeniumDesktop : Window, IDisposable {
  public void ExitApplication(){AllowExit=true;Close();}
  public void Dispose(){reportTimer.Stop();if(!IsDisposed){AllowExit=true;Close();}tray.Dispose();}
  public static void PumpEvents(){var frame=new DispatcherFrame();Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false));Dispatcher.PushFrame(frame);}
+ public static void RunWithPump(Action work){
+  Exception failure=null;
+  using(var done=new System.Threading.ManualResetEventSlim(false)){
+   System.Threading.ThreadPool.QueueUserWorkItem(_=>{try{work();}catch(Exception ex){failure=ex;}finally{done.Set();}});
+   while(!done.Wait(50)){PumpEvents();}
+  }
+  if(failure!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+ }
  public void SavePreview(string path){SavePreviewAtDpi(path,96);}
  public void SavePreviewAtDpi(string path,double dpi){UpdateLayout();PumpEvents();var bitmap=new RenderTargetBitmap((int)Math.Ceiling(ActualWidth*dpi/96),(int)Math.Ceiling(ActualHeight*dpi/96),dpi,dpi,PixelFormats.Pbgra32);bitmap.Render(visual);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var file=File.Create(path))encoder.Save(file);}
  // Layout regression checks cover content measurement, not only window bounds.

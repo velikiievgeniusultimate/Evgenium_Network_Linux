@@ -1,5 +1,6 @@
 {
   "schema": 2,
+  "channel": "stable",
   "version": "0.2.11",
   "installer_url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/windows-v0.2.11/Evgenium-Windows-0.2.11-x64-Setup.exe",
   "installer_sha256": "cc02d1d49c2616fe838241bdf5c21540473f12b87254beac2ffa4c6fb35cae1c",

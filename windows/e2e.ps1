@@ -394,7 +394,7 @@ public static class EvgConsentTest {
  Note ('GUI progress and packaged diagnostic upload acknowledged: '+$report.report_id)
  Assert-Estonia
  $stateHash=(Get-FileHash $script:StatePath).Hash
- $v=[version]$version;$newer=('{0}.{1}.{2}' -f $v.Major,$v.Minor,($v.Build+1));$fixture=Join-Path $output ('upgrade-fixture/Evgenium-Windows-'+$newer+'-x64-Setup.exe')
+ $v=[version](($version -split '-')[0]);$newer=('{0}.{1}.{2}' -f $v.Major,$v.Minor,($v.Build+1));$fixture=Join-Path $output ('upgrade-fixture/Evgenium-Windows-'+$newer+'-x64-Setup.exe')
  $p=Start-Process $fixture -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOLAUNCH',('/LOG="'+(Join-Path $output 'active-upgrade.log')+'"') -Wait -PassThru
  if($p.ExitCode){throw ('Active VPN upgrade failed: '+$p.ExitCode)}
  Start-Sleep -Seconds 3;Wait-Connected;Assert-Estonia

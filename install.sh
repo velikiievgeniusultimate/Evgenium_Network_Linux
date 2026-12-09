@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-APP_NAME="Evgenium Network Linux"
+APP_NAME="EvgeniumVPN"
 REPO="velikiievgeniusultimate/Evgenium_Network_Linux"
 MANIFEST_URL="https://raw.githubusercontent.com/${REPO}/main/update/stable.json"
 
@@ -26,12 +26,19 @@ command -v curl >/dev/null 2>&1 || die "Не найден curl. Он нужен,
 
 CLI_ONLY=""
 LOCAL_RELEASE=""
+EXPLICIT_CHANNEL=""
 for arg in "$@"; do
     case "$arg" in
         --cli-only) CLI_ONLY=1 ;;
         --repair|--reinstall) ;;
+        --channel=*)
+            EXPLICIT_CHANNEL="${arg#*=}"
+            case "$EXPLICIT_CHANNEL" in
+                stable|experimental|testing) MANIFEST_URL="https://raw.githubusercontent.com/${REPO}/main/update/${EXPLICIT_CHANNEL}.json" ;;
+                *) die "Неизвестный канал: ${EXPLICIT_CHANNEL} (ожидается stable или experimental)." ;;
+            esac ;;
         --help|-h)
-            echo "Установка: bash install.sh [--cli-only] [--repair|--reinstall] [--release-file=ARCHIVE]"
+            echo "Установка: bash install.sh [--cli-only] [--repair|--reinstall] [--channel=stable|experimental] [--release-file=ARCHIVE]"
             echo "--cli-only: без Qt, GUI и виджета; требуется на Debian/RISC-V."
             exit 0 ;;
         --release-file=*) LOCAL_RELEASE="${arg#*=}" ;;
@@ -45,12 +52,25 @@ elif [[ -r /etc/os-release ]]; then
     # shellcheck disable=SC1091
     . /etc/os-release
     case "${ID:-}" in
-        fedora) DISTRO="fedora" ;;
-        debian|ubuntu) DISTRO="debian" ;;
+        arch|endeavouros|cachyos|manjaro|garuda|artix) DISTRO="arch" ;;
+        fedora|nobara|bazzite|ultramarine|rhel|centos|rocky|almalinux) DISTRO="fedora" ;;
+        debian|ubuntu|linuxmint|pop|kali|raspbian|elementary|zorin|lmde) DISTRO="debian" ;;
     esac
+    if [[ -z "$DISTRO" && -n "${ID_LIKE:-}" ]]; then
+        for like in ${ID_LIKE,,}; do
+            case "$like" in
+                arch) DISTRO="arch"; break ;;
+                fedora|rhel) DISTRO="fedora"; break ;;
+                debian|ubuntu) DISTRO="debian"; break ;;
+            esac
+        done
+    fi
 fi
 [[ -n "$DISTRO" ]] || die "Автоустановщик поддерживает Arch, Fedora и Debian/Ubuntu (CLI)."
 [[ "$DISTRO" != debian || -n "$CLI_ONLY" ]] || die "На Debian/Ubuntu используйте --cli-only."
+if [[ -e /run/ostree-booted ]]; then
+    die "Обнаружена immutable-система (ostree/Silverblue/Bazzite): стандартная установка в /opt и /etc/systemd/system не поддерживается напрямую."
+fi
 
 find_python() {
     if command -v python3 >/dev/null 2>&1; then
@@ -151,11 +171,19 @@ else
 
     if [[ -z "$QML_RUNTIME" && -z "$CLI_ONLY" ]]; then
         QT_DECL_VERSION="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' qt6-qtdeclarative 2>/dev/null || true)"
-        [[ -n "$QT_DECL_VERSION" ]] || die "Fedora KDE не содержит qt6-qtdeclarative; не могу подобрать совместимый QML runner."
-        QT_DECL_DEVEL="qt6-qtdeclarative-devel-${QT_DECL_VERSION}"
-        say "Устанавливаю QML runner той же версии, что и текущий Qt: ${QT_DECL_DEVEL}"
-        if ! sudo dnf install -y --no-best --setopt=install_weak_deps=False "$QT_DECL_DEVEL"; then
-            die "Не удалось установить совместимый QML runner без обновления всего KDE. Сначала синхронизируй Fedora пакетами 'sudo dnf distro-sync --refresh', затем повтори установщик."
+        if [[ -n "$QT_DECL_VERSION" ]]; then
+            QT_DECL_DEVEL="qt6-qtdeclarative-devel-${QT_DECL_VERSION}"
+            say "Устанавливаю QML runner той же версии, что и текущий Qt: ${QT_DECL_DEVEL}"
+            if ! sudo dnf install -y --no-best --setopt=install_weak_deps=False "$QT_DECL_DEVEL"; then
+                warn "Не удалось установить ${QT_DECL_DEVEL} без обновления KDE; продолжаю в режиме CLI (--cli-only). Для GUI выполните 'sudo dnf distro-sync --refresh' и 'vpn gui install'."
+                CLI_ONLY=1
+            fi
+        else
+            say "qt6-qtdeclarative не установлен; пробую установить Qt 6 QML runtime (qt6-qtdeclarative + qt6-qtdeclarative-devel)..."
+            if ! sudo dnf install -y --no-best --setopt=install_weak_deps=False qt6-qtdeclarative qt6-qtdeclarative-devel; then
+                warn "Не удалось установить Qt 6 QML runtime; продолжаю в режиме CLI (--cli-only). Для GUI установите qt6-qtdeclarative-devel и выполните 'vpn gui install'."
+                CLI_ONLY=1
+            fi
         fi
     fi
 fi
@@ -229,16 +257,21 @@ with tarfile.open(sys.argv[1],'r:gz') as tf:
 PYVERSION
 )"
 else
-say "Получаю stable manifest из GitHub..."
+say "Получаю ${EXPLICIT_CHANNEL:-stable} manifest из GitHub..."
 curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
     "${MANIFEST_URL}" -o "${tmp}/stable.json"
 
+export EXPECTED_CHANNEL="${EXPLICIT_CHANNEL:-stable}"
 readarray -t manifest < <("$PYTHON_BIN" - "${tmp}/stable.json" "${REPO}" <<'PY'
-import json, re, sys, urllib.parse
-p, repo = sys.argv[1:]
+import json, os, re, sys, urllib.parse
+p, repo = sys.argv[1:3]
+expected_channel = (sys.argv[3] if len(sys.argv) > 3 else os.environ.get("EXPECTED_CHANNEL") or "stable").strip() or "stable"
+allowed_channels = {expected_channel}
+if expected_channel == "testing":
+    allowed_channels.add("experimental")
 m = json.load(open(p))
-if m.get("schema") != 1 or m.get("channel") != "stable":
-    raise SystemExit("bad stable manifest")
+if m.get("schema") != 1 or m.get("channel") not in allowed_channels:
+    raise SystemExit(f"bad {expected_channel} manifest")
 version = str(m.get("version", ""))
 sha = str(m.get("sha256", "")).lower()
 url = str(m.get("url", ""))
@@ -257,13 +290,14 @@ print(sha)
 print(url)
 PY
 )
+unset EXPECTED_CHANNEL
 
 VERSION="${manifest[0]:-}"
 EXPECTED_SHA="${manifest[1]:-}"
 RELEASE_URL="${manifest[2]:-}"
-[[ -n "$VERSION" && -n "$EXPECTED_SHA" && -n "$RELEASE_URL" ]] || die "Не удалось разобрать stable manifest."
+[[ -n "$VERSION" && -n "$EXPECTED_SHA" && -n "$RELEASE_URL" ]] || die "Не удалось разобрать ${EXPLICIT_CHANNEL:-stable} manifest."
 
-say "Скачиваю VPN Manager ${VERSION}..."
+say "Скачиваю ${APP_NAME} ${VERSION}..."
 curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
     "${RELEASE_URL}" -o "${tmp}/release.tar.gz"
 
@@ -299,9 +333,10 @@ ok "Compile + self-test прошли."
 # The staged files are new, but user data stays in place. Keep a private backup
 # before repairing settings or pointers; never remove the currently running release.
 say "Сохраняю пользовательские данные и устанавливаю свежие файлы..."
-sudo "$PYTHON_BIN" - "$OWNER_USER" "$OWNER_HOME" "$XRAY_UID" "$XRAY_GID" "$MANIFEST_URL" "${tmp}/release" "$CLI_ONLY" <<'PY'
+sudo EXPLICIT_CHANNEL="${EXPLICIT_CHANNEL}" "$PYTHON_BIN" - "$OWNER_USER" "$OWNER_HOME" "$XRAY_UID" "$XRAY_GID" "$MANIFEST_URL" "${tmp}/release" "$CLI_ONLY" <<'PY'
 import fcntl, json, os, pathlib, pwd, shutil, sys, tarfile, tempfile, time
 user, home, uid, gid, manifest, source, cli_only = sys.argv[1:]
+explicit_channel = os.environ.get('EXPLICIT_CHANNEL', '')
 root = pathlib.Path('/opt/vpn-manager')
 settings = pathlib.Path('/etc/vpn-manager/settings.json')
 runtime = pathlib.Path('/run/vpn-manager')
@@ -341,7 +376,11 @@ for key, value in {'schema':2, 'engine':'token-ipsec', 'owner_user':user, 'owner
                    'config_dir':home+'/Vpn/VPN configs', 'direct_sites':home+'/Vpn/DIRECT sites.txt',
                    'direct_networks':home+'/Vpn/DIRECT networks.txt', 'direct_apps':home+'/Vpn/DIRECT apps.txt'}.items():
     data.setdefault(key, value)
-data.update(xray_uid=int(uid), xray_gid=int(gid), manager_manifest_url=manifest)
+data.update(xray_uid=int(uid), xray_gid=int(gid))
+if explicit_channel:
+    data['manager_manifest_url'] = manifest
+else:
+    data.setdefault('manager_manifest_url', manifest)
 if cli_only:data['cli_only']=True
 else:data.setdefault('cli_only',False)
 fd, name = tempfile.mkstemp(prefix='.settings-', dir=settings.parent)
@@ -401,11 +440,11 @@ if [[ -n "$CLI_ONLY" ]]; then
     echo "CLI готов: vpn token save; vpn mode include; vpn include app add codex; vpn on"
     exit 0
 fi
-echo "Закройте старое окно Evgenium Network и откройте приложение заново."
+echo "Закройте старое окно EvgeniumVPN и откройте приложение заново."
 echo
 echo "Команда: vpn"
-echo "Приложение KDE: Evgenium Network"
-echo "Вход: клиентский токен в приложении Evgenium Network"
+echo "Приложение KDE: EvgeniumVPN"
+echo "Вход: клиентский токен в приложении EvgeniumVPN"
 echo
 echo "Начать:"
 echo "  evgenium-network"

@@ -16,15 +16,16 @@ function Install-Version([string]$Path,[string]$Version,[switch]$Launch){
  if($p.ExitCode -ne 0){throw ('Setup failed '+$p.ExitCode)}
  if((Get-ItemProperty $key).DisplayVersion -ne $Version){throw 'Windows Apps registration'}
  if((Get-FileHash $script:StatePath).Hash -cne $before){throw 'Update lost token/device identity'}
- $shortcut=Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Evgenium Network.lnk'
+ $shortcut=Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'EvgeniumVPN.lnk'
  if(!(Test-Path $shortcut)){throw 'Desktop shortcut missing'}
+ if(Test-Path (Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Evgenium Network.lnk')){throw 'Legacy desktop shortcut remains'}
  $link=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
  if($link.TargetPath -ne (Join-Path $app 'Evgenium.exe') -or $link.IconLocation -notmatch 'Evgenium.exe,0$'){throw 'Desktop shortcut lacks application icon'}
  if(Test-Path (Join-Path $app 'EvgeniumCLI.exe')){throw 'Public CLI installed'}
  foreach($file in @('live_support.py','Evgenium.exe','Evgenium.exe.config','EvgeniumEngine.exe','xray.exe','wintun.dll','unins000.exe')){if(!(Test-Path (Join-Path $app $file))){throw ('Missing '+$file)}}
 }
 $setup=Join-Path $Output ('Evgenium-Windows-'+$version+'-x64-Setup.exe');Install-Version $setup $version;Install-Version $setup $version
-$v=[version]$version;$newer=('{0}.{1}.{2}' -f $v.Major,$v.Minor,($v.Build+1))
+$v=[version](($version -split '-')[0]);$newer=('{0}.{1}.{2}' -f $v.Major,$v.Minor,($v.Build+1))
 $fixture=Join-Path $Output 'upgrade-fixture';& (Join-Path $PSScriptRoot 'build.ps1') -Output $fixture -TestVersion $newer
 $oldGui=Start-Process (Join-Path $app 'Evgenium.exe') -PassThru
 for($i=0;$i -lt 40;$i++){ $oldGui.Refresh();if($oldGui.MainWindowHandle -ne 0){break};Start-Sleep -Milliseconds 250 }
@@ -45,5 +46,8 @@ Write-Output 'Fresh setup, repair, real newer EXE upgrade, token preservation an
 $p=Start-Process (Join-Path $app 'unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+(Join-Path $Output 'uninstall.log')+'"') -Wait -PassThru
 if($p.ExitCode -ne 0){throw ('Uninstall failed '+$p.ExitCode)};Start-Sleep -Seconds 2
 if((Test-Path $script:AppRoot) -or (Test-Path $key) -or (Test-Path (Join-Path $app 'Evgenium.exe')) -or (Get-Service $script:EngineService -ErrorAction SilentlyContinue)){throw 'Uninstall remnants'}
-foreach($folder in @('CommonPrograms','CommonDesktopDirectory')){if(Test-Path (Join-Path ([Environment]::GetFolderPath($folder)) 'Evgenium Network.lnk')){throw 'Shortcut remains'}}
+foreach($folder in @('CommonPrograms','CommonDesktopDirectory')){
+    if(Test-Path (Join-Path ([Environment]::GetFolderPath($folder)) 'EvgeniumVPN.lnk')){throw 'Shortcut remains'}
+    if(Test-Path (Join-Path ([Environment]::GetFolderPath($folder)) 'Evgenium Network.lnk')){throw 'Legacy shortcut remains'}
+}
 Write-Output 'Windows Apps complete removal: no token, keys, service, application or shortcuts: PASS'

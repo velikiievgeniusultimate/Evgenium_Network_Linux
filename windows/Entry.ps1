@@ -30,7 +30,7 @@
     }
 } catch {
     $global:EvgeniumExitCode=1; $failure=$_.Exception.Message
-    if ($Command -in @('gui','widget','uninstall')) { Add-Type -AssemblyName System.Windows.Forms; $null=[Windows.Forms.MessageBox]::Show($failure,'Evgenium') }
+    if ($Command -in @('gui','widget','uninstall')) { Add-Type -AssemblyName System.Windows.Forms; $null=[Windows.Forms.MessageBox]::Show($failure,'EvgeniumVPN') }
 }
 if ($ResultId -match '^[a-f0-9]{32}$' -and $ExpectedSid -eq $script:Sid) {
     try {

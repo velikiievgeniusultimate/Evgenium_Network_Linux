@@ -102,6 +102,24 @@ var sidPattern = regexp.MustCompile(`^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$`)
 var portPattern = regexp.MustCompile(`^(tcp|udp|both):([0-9]{1,5}):(out|in|both)$`)
 var processPattern = regexp.MustCompile(`^[^<>"|?*\x00-\x1f]+$`)
 var domainPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$`)
+var wgSubnet = netip.MustParsePrefix("10.78.0.0/16")
+var tunSubnet = netip.MustParsePrefix("198.18.254.0/30")
+
+func validClientAddress(raw string) bool {
+	p, err := netip.ParsePrefix(raw)
+	if err != nil || p.Bits() != 32 || !p.Addr().Is4() || !wgSubnet.Contains(p.Addr()) {
+		return false
+	}
+	b := p.Addr().As4()
+	if (b[2] == 0 && b[3] <= 1) || (b[2] == 255 && b[3] == 255) {
+		return false
+	}
+	return true
+}
+
+func overlapsReservedVPN(p netip.Prefix) bool {
+	return p.Overlaps(wgSubnet) || p.Overlaps(tunSubnet)
+}
 
 func validKey(s string) bool {
 	b, e := base64.StdEncoding.DecodeString(s)
@@ -126,8 +144,7 @@ func validateConfig(c Config) error {
 	if c.Schema != 1 || !sidPattern.MatchString(c.Owner) || !validKey(c.PrivateKey) || !validKey(c.Profile.PublicKey) || c.Profile.Schema != 1 || c.Profile.Endpoint != "195.209.211.163:51820" || c.Profile.MTU != 1280 {
 		return errors.New("invalid_engine_profile")
 	}
-	ip, e := netip.ParsePrefix(c.Profile.Address)
-	if e != nil || ip.Bits() != 32 || !netip.MustParsePrefix("10.78.0.0/24").Contains(ip.Addr()) {
+	if !validClientAddress(c.Profile.Address) {
 		return errors.New("invalid_device_address")
 	}
 	for cat, values := range map[string][]string{"applications": c.Policy.Applications, "russia_applications": c.Policy.RussiaApplications, "networks": c.Policy.Networks, "ports": c.Policy.Ports, "dns": c.Policy.DNS} {
@@ -196,10 +213,8 @@ func validateException(cat, s string) error {
 			if !p.Addr().Is4() {
 				return errors.New("Требуется IPv4-подсеть.")
 			}
-			for _, reserved := range []string{"10.78.0.0/24", "198.18.254.0/30"} {
-				if p.Overlaps(netip.MustParsePrefix(reserved)) {
-					return errors.New("Подсеть пересекается со служебной сетью VPN.")
-				}
+			if overlapsReservedVPN(p) {
+				return errors.New("Подсеть пересекается со служебной сетью VPN.")
 			}
 			return nil
 		}
@@ -310,7 +325,7 @@ func coreConfig(c Config, selected string, probeOnly bool) (map[string]any, erro
 	if c.Policy.base("networks:lan") {
 		for _, s := range c.LAN {
 			p, _ := netip.ParsePrefix(s)
-			if !p.Overlaps(netip.MustParsePrefix("10.78.0.0/24")) && !p.Overlaps(netip.MustParsePrefix("198.18.254.0/30")) {
+			if !overlapsReservedVPN(p) {
 				networks = append(networks, s)
 			}
 		}

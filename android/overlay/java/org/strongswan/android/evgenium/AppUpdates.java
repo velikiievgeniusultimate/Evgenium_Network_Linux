@@ -12,17 +12,23 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
 final class AppUpdates {
-  static final String MANIFEST = "https://raw.githubusercontent.com/velikiievgeniusultimate/"
-                                 + "Evgenium_Network_Linux/main/releases/android/beta.json";
+  static final String STABLE_MANIFEST = "https://raw.githubusercontent.com/velikiievgeniusultimate/"
+      + "Evgenium_Network_Linux/main/releases/android/stable.json";
+  static final String EXPERIMENTAL_MANIFEST = "https://raw.githubusercontent.com/velikiievgeniusultimate/"
+      + "Evgenium_Network_Linux/main/releases/android/experimental.json";
+  static final String MANIFEST = STABLE_MANIFEST;
   static final AtomicBoolean busy = new AtomicBoolean();
   static volatile String status = "Проверить обновления";
   static HttpURLConnection open(String url) throws Exception {
+    return open(url, 12000);
+  }
+  static HttpURLConnection open(String url, int readTimeoutMs) throws Exception {
     for (int i = 0; i < 5; i++) {
       if (!UpdatePolicy.allowed(url))
         throw new IOException("update_origin");
       HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
       c.setConnectTimeout(8000);
-      c.setReadTimeout(12000);
+      c.setReadTimeout(readTimeoutMs);
       c.setInstanceFollowRedirects(false);
       int code;
       try {
@@ -53,15 +59,22 @@ final class AppUpdates {
                                        : PackageManager.GET_SIGNATURES;
   }
   static void check(Activity a) {
+    check(a, UpdatePolicy.CHANNEL_STABLE);
+  }
+  static void check(Activity a, String channel) {
     if (!busy.compareAndSet(false, true))
       return;
+    final String safeChannel = UpdatePolicy.normalizeChannel(channel);
+    final String manifestUrl = UpdatePolicy.CHANNEL_EXPERIMENTAL.equals(safeChannel)
+        ? EXPERIMENTAL_MANIFEST
+        : STABLE_MANIFEST;
     new Thread(() -> {
       File temporary = null;
       try {
         if (!UpdatePolicy.PACKAGE.equals(a.getPackageName()))
           throw new IOException("Сначала установите релизную версию");
-        status = "Проверяю обновления…";
-        HttpURLConnection c = open(MANIFEST);
+        status = "Проверяю обновления (" + UpdatePolicy.channelLabel(safeChannel) + ")…";
+        HttpURLConnection c = open(manifestUrl, 12000);
         JSONObject manifest;
         try (InputStream in = c.getInputStream()) {
           manifest =
@@ -71,8 +84,19 @@ final class AppUpdates {
         }
         PackageInfo installed = a.getPackageManager().getPackageInfo(a.getPackageName(), flags());
         long offered = manifest.getLong("version_code");
-        if (offered <= installed.versionCode) {
+        if (UpdatePolicy.isDowngrade(installed.versionCode, offered)) {
+          status = "Установлена более новая версия";
+          return;
+        }
+        if (offered == installed.versionCode) {
           status = "Установлена актуальная версия";
+          return;
+        }
+        if (manifest.optBoolean("pending_signing_key", false)
+            || manifest.isNull("sha256")
+            || manifest.optString("sha256", "").isEmpty()
+            || manifest.isNull("size")) {
+          status = "Обновление скоро будет доступно";
           return;
         }
         if (!UpdatePolicy.SIGNER.equals(signer(installed)))
@@ -83,7 +107,8 @@ final class AppUpdates {
           throw new IOException("update_manifest");
         File folder = new File(a.getCacheDir(), "updates");
         folder.mkdirs();
-        File apk = new File(folder, "update.apk"), tmp = new File(folder, "update.tmp");
+        File apk = new File(folder, "update-" + safeChannel + ".apk"),
+             tmp = new File(folder, "update-" + safeChannel + ".tmp");
         temporary = tmp;
         if (apk.isFile() && apk.length() == size) {
           MessageDigest cached = MessageDigest.getInstance("SHA-256");
@@ -99,24 +124,34 @@ final class AppUpdates {
               throw new SecurityException("update_apk");
             UpdatePolicy.validate(archive.packageName, signer(archive), installed.versionCode,
                 offered, archive.versionCode);
+            status = "Обновление проверено — установить";
             a.runOnUiThread(() -> install(a, apk));
             return;
           }
         }
-        status = "Скачиваю обновление…";
-        c = open(manifest.getString("url"));
+        status = "Скачиваю обновление: 0%";
+        c = open(manifest.getString("url"), 30000);
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
-        long count = 0, deadline = android.os.SystemClock.elapsedRealtime() + 180000;
+        long count = 0;
+        long safetyCeiling = android.os.SystemClock.elapsedRealtime() + 1200000L;
+        int lastPct = 0;
         try (InputStream in = c.getInputStream();
             FileOutputStream out = new FileOutputStream(tmp)) {
           byte[] b = new byte[65536];
           int n;
           while ((n = in.read(b)) != -1) {
             count += n;
-            if (count > size || android.os.SystemClock.elapsedRealtime() > deadline)
-              throw new IOException("update_size_or_deadline");
+            if (count > size)
+              throw new IOException("update_size");
+            if (android.os.SystemClock.elapsedRealtime() > safetyCeiling)
+              throw new IOException("update_total_timeout");
             hash.update(b, 0, n);
             out.write(b, 0, n);
+            int pct = UpdatePolicy.progressPercent(count, size);
+            if (pct != lastPct) {
+              lastPct = pct;
+              status = "Скачиваю обновление: " + pct + "%";
+            }
           }
           out.getFD().sync();
         } finally {
@@ -133,8 +168,20 @@ final class AppUpdates {
           throw new IOException("update_save");
         status = "Обновление проверено — установить";
         a.runOnUiThread(() -> install(a, apk));
+      } catch (SecurityException e) {
+        status = UpdatePolicy.describeError(e);
+      } catch (SocketTimeoutException e) {
+        status = UpdatePolicy.describeError(e);
+      } catch (UnknownHostException e) {
+        status = UpdatePolicy.describeError(e);
+      } catch (javax.net.ssl.SSLException e) {
+        status = UpdatePolicy.describeError(e);
+      } catch (org.json.JSONException e) {
+        status = UpdatePolicy.describeError(e);
+      } catch (IOException e) {
+        status = UpdatePolicy.describeError(e);
       } catch (Exception e) {
-        status = "Не удалось обновить. Повторите позже.";
+        status = UpdatePolicy.describeError(e);
       } finally {
         if (temporary != null)
           temporary.delete();

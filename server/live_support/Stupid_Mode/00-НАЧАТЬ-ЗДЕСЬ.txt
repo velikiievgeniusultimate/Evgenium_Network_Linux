@@ -1,4 +1,4 @@
-Evgenium Network · Stupid_Mode
+EvgeniumVPN · Stupid_Mode
 Папка на HSVDS: /home/ubuntu/Stupid_Mode
 
 Клиенту с Windows или Linux

@@ -4,7 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/evgenium_widget_bg_off"
-    android:contentDescription="Включить Evgenium VPN"
+    android:contentDescription="Включить EvgeniumVPN"
     android:padding="6dp">
 
     <ImageView

@@ -24,7 +24,7 @@ jobs:
         run: |
           bash -n install.sh
           python -m py_compile src/*.py server/*.py server/panel/*.py scripts/build_release.py scripts/test-unified-policy.py
-          python scripts/build_release.py --channels stable testing
+          python scripts/build_release.py --channels stable experimental testing
           git diff --exit-code -- src/vpnctl.py dist/ update/
           python src/vpnctl.py --self-test
           python src/evgenium_gui.py --self-test
@@ -68,14 +68,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - name: Publish the tested stable Linux package when the version changes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if git diff --quiet HEAD^1 HEAD -- VERSION; then exit 0; fi
+          before="${{ github.event.before }}"
+          if [[ -z "$before" || "$before" =~ ^0+$ ]]; then
+            before="HEAD^1"
+          fi
+          if git diff --quiet "$before" "$GITHUB_SHA" -- VERSION; then exit 0; fi
           version=$(cat VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           tag="v$version"

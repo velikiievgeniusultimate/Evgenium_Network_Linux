@@ -20,6 +20,8 @@ while True:
    if result.returncode or 'failed' in (result.stdout+result.stderr).lower():raise RuntimeError('crl_load_failed')
    for unit in ['evgenium-direct-tls','evgenium-direct-health','evgenium-direct-evgt']:
     if call(['systemctl','try-restart',unit]).returncode:raise RuntimeError('crl_reload_failed')
+   if call(['systemctl','is-active','--quiet','evgenium-direct-evgt-rs']).returncode==0:
+    if call(['systemctl','kill','-s','HUP','evgenium-direct-evgt-rs']).returncode:raise RuntimeError('crl_reload_failed')
    last=digest
   disabled=set(state['disabled'])
   if disabled or not fresh:

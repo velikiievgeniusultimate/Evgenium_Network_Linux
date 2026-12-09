@@ -65,9 +65,10 @@ public static class EvgeniumWindowsNetwork {
     public static bool UsesManualProxy(string server) {
         var proxy=WebRequest.GetSystemWebProxy();
         var expected=new Uri("http://"+server);
-        foreach(var url in new[]{"https://www.cloudflare.com/cdn-cgi/trace","https://discord.com/api/v10/gateway"}) {
+        foreach(var url in new[]{"https://www.cloudflare.com/cdn-cgi/trace","https://discord.com/api/v10/gateway","https://api.ipify.org"}) {
             var uri=new Uri(url);
-            if(proxy.IsBypassed(uri) || proxy.GetProxy(uri)!=expected) return false;
+            Uri actual=proxy.GetProxy(uri);
+            if(proxy.IsBypassed(uri) || actual==null || !expected.Equals(actual)) return false;
         }
         return true;
     }

@@ -329,7 +329,7 @@ def stop_process(pid,path,expected):
 
 
 def dialog(text, confirm=False):
-    return library('user32').MessageBoxW(None,text,'Evgenium · Поиск и устранение Zapret',
+    return library('user32').MessageBoxW(None,text,'EvgeniumVPN · Поиск и устранение Zapret',
                                          0x40000 | (0x124 if confirm else 0x40)) == 6
 
 

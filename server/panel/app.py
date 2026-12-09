@@ -1,4 +1,4 @@
-"""Evgenium owner panel: password + replay-resistant TOTP, server-side sessions."""
+"""EvgeniumVPN owner panel: password + replay-resistant TOTP, server-side sessions."""
 import base64
 from contextlib import contextmanager
 import hashlib
@@ -182,7 +182,7 @@ def create_app(config=None,broker_call=None):
         import qrcode
         import qrcode.image.svg
         secret=cipher.decrypt(g.session['secret'].encode()).decode()
-        uri='otpauth://totp/'+quote('Evgenium Network:admin')+'?secret='+secret+'&issuer=Evgenium%20Network&algorithm=SHA1&digits=6&period=30'
+        uri='otpauth://totp/'+quote('EvgeniumVPN:admin')+'?secret='+secret+'&issuer=EvgeniumVPN&algorithm=SHA1&digits=6&period=30'
         image=qrcode.make(uri,image_factory=qrcode.image.svg.SvgPathImage);output=io.BytesIO();image.save(output)
         return app.response_class(output.getvalue(),mimetype='image/svg+xml')
     @app.post('/api/setup/finish')

@@ -671,7 +671,7 @@ func control(command, sid string) error {
 		}
 		if s == nil {
 			exe, _ := os.Executable()
-			s, e = m.CreateService(serviceName, exe, mgr.Config{DisplayName: "Evgenium Network VPN", Description: "Evgenium VPN and persistent traffic protection", StartType: mgr.StartAutomatic}, "service", sid)
+			s, e = m.CreateService(serviceName, exe, mgr.Config{DisplayName: "EvgeniumVPN", Description: "EvgeniumVPN and persistent traffic protection", StartType: mgr.StartAutomatic}, "service", sid)
 			if e != nil {
 				return e
 			}
@@ -863,7 +863,7 @@ func run() error {
 	case "routes":
 		return json.NewEncoder(os.Stdout).Encode(transports)
 	case "selftest":
-		fmt.Println("Evgenium engine " + version)
+		fmt.Println("EvgeniumVPN engine " + version)
 		return nil
 	}
 	return errors.New("unknown_operation")

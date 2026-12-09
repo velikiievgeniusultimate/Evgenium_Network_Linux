@@ -5,8 +5,10 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import tarfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,13 +58,47 @@ def build_archive(v: str) -> tuple[Path, str]:
     return out, digest
 
 
-def manifest(v: str, digest: str, channel: str) -> dict:
+ISO_UTC_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)")
+
+
+def default_released_at() -> str:
+    raw_epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if raw_epoch:
+        return datetime.fromtimestamp(int(raw_epoch), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def resolve_released_at(channel: str, v: str, digest: str, url: str, fallback: str, override: str | None) -> str:
+    if override is not None:
+        if not ISO_UTC_RE.fullmatch(override):
+            raise SystemExit(f"invalid --released-at UTC timestamp: {override!r}")
+        return override
+    existing_path = UPDATE / f"{channel}.json"
+    if existing_path.is_file():
+        try:
+            existing = json.loads(existing_path.read_text())
+            if (
+                existing.get("channel") == channel
+                and existing.get("version") == v
+                and existing.get("sha256") == digest
+                and existing.get("url") == url
+                and isinstance(existing.get("released_at"), str)
+                and ISO_UTC_RE.fullmatch(existing["released_at"])
+            ):
+                return existing["released_at"]
+        except (OSError, ValueError):
+            pass
+    return fallback
+
+
+def manifest(v: str, digest: str, channel: str, released_at: str) -> dict:
     return {
         "schema": 1,
         "channel": channel,
         "version": v,
         "url": f"{REPO_RAW}/dist/vpn-manager-{v}.tar.gz",
         "sha256": digest,
+        "released_at": released_at,
         "min_updater_version": "0.2.0",
         "xray_version": SAFE_XRAY_VERSION,
     }
@@ -95,15 +131,24 @@ def sync_embedded_sources() -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--channels", nargs="+", default=["stable"], choices=["stable", "testing"])
+    ap.add_argument(
+        "--channels",
+        nargs="+",
+        default=["stable", "experimental", "testing"],
+        choices=["stable", "experimental", "testing"],
+    )
+    ap.add_argument("--released-at", default=None)
     args = ap.parse_args()
     sync_embedded_sources()
     v = version()
     archive, digest = build_archive(v)
+    url = f"{REPO_RAW}/dist/vpn-manager-{v}.tar.gz"
+    fallback_ts = default_released_at()
     UPDATE.mkdir(parents=True, exist_ok=True)
     for channel in args.channels:
+        released_at = resolve_released_at(channel, v, digest, url, fallback_ts, args.released_at)
         (UPDATE / f"{channel}.json").write_text(
-            json.dumps(manifest(v, digest, channel), indent=2) + "\n"
+            json.dumps(manifest(v, digest, channel, released_at), indent=2) + "\n"
         )
     print(archive)
     print(digest)

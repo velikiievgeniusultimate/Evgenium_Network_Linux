@@ -11,13 +11,13 @@ for path in (root/'overlay').rglob('*'):
  if path.is_file():target=main/path.relative_to(root/'overlay');target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(path,target)
 for path in (root/'tests').rglob('*.java'):
  target=app/'src/test/java'/path.relative_to(root/'tests');target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(path,target)
-f=app/'build.gradle';s=original(f).replace('applicationId "org.strongswan.android"','applicationId "'+package+'"').replace('minSdkVersion 21','minSdkVersion 26').replace('versionCode 96','versionCode 22').replace('versionName "2.6.2"','versionName "0.2.11-beta"');abis=os.environ.get('EVG_ANDROID_ABIS','arm64-v8a armeabi-v7a x86_64').split();assert set(abis)<= {'arm64-v8a','armeabi-v7a','x86_64'};s=s.replace("arguments '-j' + Runtime.runtime.availableProcessors()","arguments '-j4'\n                abiFilters "+', '.join(repr(x) for x in abis));s=s.replace("dependencies {", "dependencies {\n    implementation 'org.conscrypt:conscrypt-android:2.7.0'")
+f=app/'build.gradle';s=original(f).replace('applicationId "org.strongswan.android"','applicationId "'+package+'"').replace('minSdkVersion 21','minSdkVersion 26').replace('versionCode 96','versionCode 23').replace('versionName "2.6.2"','versionName "0.3.0"');abis=os.environ.get('EVG_ANDROID_ABIS','arm64-v8a armeabi-v7a x86_64').split();assert set(abis)<= {'arm64-v8a','armeabi-v7a','x86_64'};s=s.replace("arguments '-j' + Runtime.runtime.availableProcessors()","arguments '-j4'\n                abiFilters "+', '.join(repr(x) for x in abis));s=s.replace("dependencies {", "dependencies {\n    implementation 'org.conscrypt:conscrypt-android:2.7.0'")
 s=s.replace('defaultConfig {', 'defaultConfig {\n        ndk { abiFilters '+', '.join(repr(x) for x in abis)+' }', 1)
 f.write_text(s)
 f=main/'jni/Android.mk';f.write_text(original(f).replace('-DHAVE_STDBOOL_H', '-DHAVE_STDBOOL_H -DHAVE_SIGWAITINFO'))
-f=main/'AndroidManifest.xml';s=original(f).replace('android:name=".ui.MainActivity"','android:name=".evgenium.HomeActivity"',1).replace('android:label="@string/main_activity_name"','android:label="Evgenium Network"',1)
+f=main/'AndroidManifest.xml';s=original(f).replace('android:name=".ui.MainActivity"','android:name=".evgenium.HomeActivity"',1).replace('android:label="@string/main_activity_name"','android:label="EvgeniumVPN"',1)
 s=s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/evgenium_icon"', 1)
-s=s.replace('android:label="@string/app_name"','android:label="'+('Evgenium Network' if release else 'Evgenium Network · Lab')+'"',1)
+s=s.replace('android:label="@string/app_name"','android:label="'+('EvgeniumVPN' if release else 'EvgeniumVPN · Lab')+'"',1)
 s=s.replace('    </application>','        <activity android:name=".ui.MainActivity" android:exported="false" />\n        <service android:name=".evgenium.Engine" android:exported="false" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="VPN connection orchestration and consented route testing" /></service>\n        <receiver android:name=".evgenium.VpnWidget" android:exported="true" android:label="@string/evgenium_widget_label"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/evgenium_widget_info" /></receiver>\n        <receiver android:name=".evgenium.VpnWidgetToggleReceiver" android:exported="false" />\n    </application>')
 s=s.replace('    </application>', '    </application>\n    <uses-permission android:name="android.permission.WAKE_LOCK" />')
 s=s.replace('    </application>', '        <provider android:name="androidx.core.content.FileProvider" android:authorities="'+package+'.updates" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" /></provider>\n    </application>')
@@ -32,7 +32,7 @@ s=s.replace('android:authorities="org.strongswan.android', 'android:authorities=
 for component in ('ui.VpnProfileControlActivity', 'ui.VpnProfileSelectActivity',
                   'ui.VpnProfileImportActivity', 'ui.TrustedCertificateImportActivity'):
  s=re.sub(r'(<activity\s+android:name="org\.strongswan\.android\.'+re.escape(component)+r'"[^>]*?)android:exported="true"', r'\1android:exported="false"', s)
-s=s.replace('android:label="@string/tile_default"', 'android:label="Evgenium VPN"')
+s=s.replace('android:label="@string/tile_default"', 'android:label="EvgeniumVPN"')
 s=re.sub(r'(<provider\s+android:name="org\.strongswan\.android\.data\.LogContentProvider"[^>]*?)android:exported="true"',r'\1android:exported="false"',s)
 f.write_text(s)
 f=main/'java/org/strongswan/android/logic/CharonVpnService.java';s=original(f)
@@ -41,6 +41,7 @@ pos=s.index('\n',s.index('private static final String TAG'))
 s=s[:pos]+ '\n\tprivate org.strongswan.android.evgenium.TunnelCarrier evgeniumCarrier;'+s[pos:]
 s=s.replace('public void onCreate()','public boolean protect(int fd) { return super.protect(fd) && org.strongswan.android.evgenium.NetworkAccess.bind(this,fd); }\n\t@Override\n\tpublic void onCreate()',1)
 s=s.replace('SettingsWriter writer = new SettingsWriter();','''if ("127.0.0.1".equals(mCurrentProfile.getGateway())) {
+                                if (evgeniumCarrier != null) { try { evgeniumCarrier.close(); } catch (Exception ignored) {} evgeniumCarrier = null; }
                                 try { evgeniumCarrier = new org.strongswan.android.evgenium.TunnelCarrier(this,
                                     getSharedPreferences("evgenium",0).getString("route","").startsWith("ee-evgt")); }
                                 catch (Exception e) { Log.e("Evgenium","carrier_start_"+e.getClass().getSimpleName());setError(ErrorState.GENERIC_ERROR);continue; }
@@ -70,7 +71,7 @@ s=s.replace('VpnProfile profile = null;', '''if (VPN_SERVICE_ACTION.equals(inten
                 startForeground(VPN_STATE_NOTIFICATION_ID,
                     new NotificationCompat.Builder(this, NOTIFICATION_CHANNEL)
                         .setSmallIcon(R.drawable.ic_notification)
-                        .setContentTitle("Evgenium Network")
+                        .setContentTitle("EvgeniumVPN")
                         .setContentText("Восстанавливаю защищённое подключение")
                         .setOngoing(true).build());
                 Intent engine = new Intent(this, org.strongswan.android.evgenium.Engine.class)
@@ -117,4 +118,4 @@ generated=src.parent/'strongswan-6.0.3'
 for name in ('Android.common.mk','src/libstrongswan/crypto/proposal/proposal_keywords_static.c','src/libstrongswan/crypto/proposal/proposal_keywords_static.h','src/libstrongswan/asn1/oid.c','src/libstrongswan/asn1/oid.h','src/libstrongswan/settings/settings_parser.c','src/libstrongswan/settings/settings_parser.h','src/libstrongswan/settings/settings_lexer.c','src/libstrongswan/settings/settings_lexer.h'):
  source=generated/name
  if source.exists():shutil.copyfile(source,src/name)
-print('Prepared Evgenium Android 0.2.10 beta')
+print('Prepared EvgeniumVPN Android 0.3.0')

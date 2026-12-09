@@ -3,6 +3,16 @@ on:
   push:
     paths: ['windows/**', '.github/workflows/windows.yml', '.github/scripts/publish-windows.sh', 'server/connect/windows_reports.py', 'src/live_support.py']
   workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Windows update channel'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - stable
+          - experimental
 permissions:
   contents: read
 jobs:
@@ -37,11 +47,13 @@ jobs:
         shell: powershell
         run: |
           & .\windows\support-checks-test.ps1 | Tee-Object "$env:RUNNER_TEMP\evgenium-windows\support-checks.log"
-      - name: Verify Zapret cleanup in an isolated Windows filesystem
+      - name: Verify Zapret cleanup and Windows contracts
         shell: powershell
         run: |
           python .\windows\test_zapret_cleanup.py
           if ($LASTEXITCODE) {throw "Cleanup regression tests failed"}
+          python .\windows\test_windows_contracts.py -v
+          if ($LASTEXITCODE) {throw "Windows contract tests failed"}
       - name: Verify packaged live support identity with Windows DPAPI
         shell: powershell
         run: .\windows\live-support-test.ps1 -Output "$env:RUNNER_TEMP\evgenium-windows"
@@ -90,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -101,5 +113,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if git diff --quiet HEAD^1 HEAD -- windows/VERSION; then exit 0; fi
-          bash .github/scripts/publish-windows.sh windows-package "$GITHUB_SHA"
+          before="${{ github.event.before }}"
+          if [[ -z "$before" || "$before" =~ ^0+$ ]]; then
+            before="HEAD^1"
+          fi
+          if git diff --quiet "$before" "$GITHUB_SHA" -- windows/VERSION; then exit 0; fi
+          version=$(tr -d '\r\n' < windows/VERSION)
+          channel="stable"
+          if [[ "$version" == *-* ]]; then channel="experimental"; fi
+          bash .github/scripts/publish-windows.sh windows-package "$GITHUB_SHA" --channel "$channel"

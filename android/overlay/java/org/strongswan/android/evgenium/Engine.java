@@ -87,13 +87,13 @@ public class Engine extends Service {
     bindService(new Intent(this, VpnStateService.class), connection, BIND_AUTO_CREATE);
     NotificationManager nm = getSystemService(NotificationManager.class);
     nm.createNotificationChannel(new NotificationChannel(
-        "evgenium-engine", "Evgenium · подключение", NotificationManager.IMPORTANCE_LOW));
+        "evgenium-engine", "EvgeniumVPN · подключение", NotificationManager.IMPORTANCE_LOW));
     PendingIntent pi = PendingIntent.getActivity(
         this, 0, new Intent(this, HomeActivity.class), PendingIntent.FLAG_IMMUTABLE);
     startForeground(200,
         new Notification.Builder(this, "evgenium-engine")
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Evgenium Network · тестовая версия")
+            .setContentTitle("EvgeniumVPN")
             .setContentText("Управление защищённым подключением")
             .setContentIntent(pi)
             .setOngoing(true)

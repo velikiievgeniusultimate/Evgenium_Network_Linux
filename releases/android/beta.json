@@ -1,7 +1,10 @@
 {
   "schema": 1,
+  "channel": "stable",
   "version": "0.2.11-beta",
+  "version_name": "0.2.11-beta",
   "version_code": 22,
+  "min_sdk": 26,
   "size": 33215239,
   "sha256": "1c51fe71c567d7183cb0b66259cf0f1dc3fe91ae8b8a52965b3951c02ba4686e",
   "url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.2.11-beta/Evgenium-Android-0.2.11-beta.apk",

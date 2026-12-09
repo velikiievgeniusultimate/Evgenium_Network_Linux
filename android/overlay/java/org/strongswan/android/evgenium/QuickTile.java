@@ -11,7 +11,7 @@ public class QuickTile extends TileService {
     public void run() {
       Tile t = getQsTile();
       if (t != null) {
-        t.setLabel("Evgenium VPN");
+        t.setLabel("EvgeniumVPN");
         t.setState(Engine.verified ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         if (Build.VERSION.SDK_INT >= 29)
           t.setSubtitle(Engine.verified ? "Подключено" : Engine.running ? "Подключение…" : "Открыть управление");

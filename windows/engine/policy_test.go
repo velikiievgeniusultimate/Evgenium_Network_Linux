@@ -203,3 +203,47 @@ func TestDeadlockRelayRoutesDirectOnlyForUDP(t *testing.T) {
 		}
 	}
 }
+
+func TestWireGuardSlash16ValidationAndFiltering(t *testing.T) {
+	for _, good := range []string{"10.78.0.2/32", "10.78.0.255/32", "10.78.1.0/32", "10.78.1.1/32", "10.78.255.254/32"} {
+		c := fixture()
+		c.Profile.Address = good
+		if err := validateConfig(c); err != nil {
+			t.Fatalf("expected valid /16 client address %q, got %v", good, err)
+		}
+	}
+	for _, bad := range []string{"10.78.0.0/32", "10.78.0.1/32", "10.78.255.255/32", "10.78.1.2/24", "10.79.0.2/32", "10.78.1.2"} {
+		c := fixture()
+		c.Profile.Address = bad
+		if err := validateConfig(c); err == nil {
+			t.Fatalf("expected rejection for client address %q", bad)
+		}
+	}
+	for _, overlap := range []string{"10.78.1.0/24", "10.78.5.42", "10.78.0.0/16"} {
+		if validateException("networks", overlap) == nil {
+			t.Fatalf("expected overlap rejection for %q", overlap)
+		}
+	}
+	if err := validateException("networks", "10.79.0.0/24"); err != nil {
+		t.Fatalf("unexpected rejection for 10.79.0.0/24: %v", err)
+	}
+
+	c := fixture()
+	c.Profile.Address = "10.78.1.42/32"
+	c.Policy.BlueStacksRussia = true
+	c.LAN = []string{"10.78.1.0/24", "192.168.0.0/24"}
+	b, err := marshalCore(c, "ru-wg", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if strings.Contains(s, `"10.78.1.0/24"`) {
+		t.Fatal("10.78.1.0/24 should be stripped from LAN bypass rules")
+	}
+	if !strings.Contains(s, `"192.168.0.0/24"`) {
+		t.Fatal("192.168.0.0/24 should remain in LAN bypass rules")
+	}
+	if !strings.Contains(s, `"10.78.0.1"`) {
+		t.Fatal("Russia SOCKS gateway 10.78.0.1 must remain preserved")
+	}
+}

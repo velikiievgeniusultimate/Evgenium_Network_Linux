@@ -3,7 +3,8 @@ $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 $version=(Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw -Encoding UTF8).Trim()
 if ($TestVersion) {if($env:GITHUB_ACTIONS -ne 'true'){throw 'Version fixtures are CI only'};$version=$TestVersion}
-if ($version -notmatch '^\d+\.\d+\.\d+$') {throw 'Invalid VERSION'}
+if ($version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?$') {throw 'Invalid VERSION'}
+$coreVersion=($version -split '-')[0]
 $package=Join-Path $Output ('Evgenium-Windows-'+$version+'-x64');$null=New-Item -ItemType Directory -Force -Path $package
 $bundle=Join-Path $Output 'Bundle.ps1'
 $text=@('Evgenium.ps1','Policy.ps1','NetworkRecovery.ps1','SupportChecks.ps1','Reports.ps1','Desktop.ps1','Entry.ps1') | ForEach-Object {Get-Content -LiteralPath (Join-Path $root $_) -Raw -Encoding UTF8}
@@ -12,10 +13,10 @@ $content=($text -join "`r`n").Replace("`$script:Version = '"+(Get-Content (Join-
 $tokens=$null;$errors=$null;$null=[Management.Automation.Language.Parser]::ParseFile($bundle,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw ($errors | Out-String)}
 $assembly=Join-Path $Output 'AssemblyInfo.cs'
-[IO.File]::WriteAllText($assembly,('[assembly:System.Reflection.AssemblyVersion("'+$version+'.0")][assembly:System.Reflection.AssemblyFileVersion("'+$version+'.0")]'),[Text.Encoding]::UTF8)
+[IO.File]::WriteAllText($assembly,('[assembly:System.Reflection.AssemblyTitle("EvgeniumVPN")][assembly:System.Reflection.AssemblyProduct("EvgeniumVPN")][assembly:System.Reflection.AssemblyVersion("'+$coreVersion+'.0")][assembly:System.Reflection.AssemblyFileVersion("'+$coreVersion+'.0")][assembly:System.Reflection.AssemblyInformationalVersion("'+$version+'")]'),[Text.Encoding]::UTF8)
 $compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $automation=[Management.Automation.PowerShell].Assembly.Location
-& $compiler '/nologo' '/codepage:65001' '/optimize+' '/platform:x64' '/target:winexe' ('/win32manifest:'+(Join-Path $root 'app.manifest')) ('/out:'+(Join-Path $package 'Evgenium.exe')) ('/reference:'+$automation) '/reference:System.Windows.Forms.dll' '/reference:System.Drawing.dll' '/reference:System.Web.Extensions.dll' '/reference:System.Xaml.dll' ('/reference:'+(Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll')) ('/reference:'+(Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationCore.dll')) ('/reference:'+(Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll')) ('/win32icon:'+(Join-Path $root 'Assets\Evgenium.ico')) ('/resource:'+(Join-Path $root 'Assets\Evgenium.ico')+',Evgenium.Evgenium.ico') ('/resource:'+(Join-Path $root 'Assets\app-256.png')+',Evgenium.app-256.png') ('/resource:'+(Join-Path $root 'Desktop.xaml')+',Evgenium.Desktop.xaml') ('/resource:'+$bundle+',Evgenium.ps1') (Join-Path $root 'Host.cs') (Join-Path $root 'ProcessRunner.cs') (Join-Path $root 'WindowsNetwork.cs') (Join-Path $root 'Desktop.cs') (Join-Path $root 'PublicPort.cs') $assembly
+& $compiler '/nologo' '/codepage:65001' '/optimize+' '/platform:x64' '/target:winexe' ('/win32manifest:'+(Join-Path $root 'app.manifest')) ('/out:'+(Join-Path $package 'Evgenium.exe')) ('/reference:'+$automation) '/reference:System.Windows.Forms.dll' '/reference:System.Drawing.dll' '/reference:System.Web.Extensions.dll' '/reference:System.Xaml.dll' ('/reference:'+(Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll')) ('/reference:'+(Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationCore.dll')) ('/reference:'+(Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll')) ('/win32icon:'+(Join-Path $root 'Assets\Evgenium.ico')) ('/resource:'+(Join-Path $root 'Assets\Evgenium.ico')+',Evgenium.Evgenium.ico') ('/resource:'+(Join-Path $root 'Assets\app-256.png')+',Evgenium.app-256.png') ('/resource:'+(Join-Path $root 'Desktop.xaml')+',Evgenium.Desktop.xaml') ('/resource:'+$bundle+',Evgenium.ps1') (Join-Path $root 'Host.cs') (Join-Path $root 'ProcessRunner.cs') (Join-Path $root 'WindowsNetwork.cs') (Join-Path $root 'WebTransfer.cs') (Join-Path $root 'Desktop.cs') (Join-Path $root 'PublicPort.cs') $assembly
 if($LASTEXITCODE -ne 0){throw 'GUI compilation failed'}
 Add-Type -AssemblyName System.Drawing
 $icon=[Drawing.Icon]::ExtractAssociatedIcon((Join-Path $package 'Evgenium.exe'));$bitmap=$icon.ToBitmap()

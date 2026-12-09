@@ -39,16 +39,18 @@ def remove_accept():
 
 def wireguard_entry():
     path=Path('/etc/evgenium-wireguard/config.json')
-    if not path.exists():return False
+    if not path.exists():return None
     config=json.loads(path.read_text())
-    if config.get('interface')!='evg-clients' or config.get('subnet')!='10.78.0.0/24':
+    sub=config.get('subnet')
+    if config.get('interface')!='evg-clients' or sub not in ('10.78.0.0/24','10.78.0.0/16'):
         raise RuntimeError('unexpected_wireguard_entry')
-    return True
+    return sub
 
 def guard():
-    wg = '''  iifname "evg-clients" ip saddr 10.78.0.0/24 oifname "evg-relay-host" counter accept comment "evgenium-wg-entry-out"
-  iifname "evg-relay-host" ip daddr 10.78.0.0/24 oifname "evg-clients" ct state established,related counter accept comment "evgenium-wg-entry-in"
-''' if wireguard_entry() else ''
+    sub = wireguard_entry()
+    wg = f'''  iifname "evg-clients" ip saddr {sub} oifname "evg-relay-host" counter accept comment "evgenium-wg-entry-out"
+  iifname "evg-relay-host" ip daddr {sub} oifname "evg-clients" ct state established,related counter accept comment "evgenium-wg-entry-in"
+''' if sub else ''
     replace_table('inet', 'evg_relay_guard', f'''table inet evg_relay_guard {{
  chain forward {{
   type filter hook forward priority -15; policy accept;
@@ -98,9 +100,10 @@ def start():
     run('ip','netns','exec',NS,'sysctl','-qw','net.ipv4.conf.'+PEER+'.forwarding=1')
     run('ip','netns','exec',NS,'sysctl','-qw','net.ipv4.conf.all.forwarding=1')
     run('ip','-n',NS,'route','replace',POOL,'via','10.203.82.1','dev',PEER)
-    wg_ns='''  iifname "evg-relay-peer" oifname "evg-wg" ip saddr 10.78.0.0/24 ct state new,established,related counter accept comment "evgenium-wg-entry-out"
-  iifname "evg-wg" oifname "evg-relay-peer" ip daddr 10.78.0.0/24 ct state established,related counter accept comment "evgenium-wg-entry-in"
-''' if wireguard_entry() else ''
+    sub=wireguard_entry()
+    wg_ns=f'''  iifname "evg-relay-peer" oifname "evg-wg" ip saddr {sub} ct state new,established,related counter accept comment "evgenium-wg-entry-out"
+  iifname "evg-wg" oifname "evg-relay-peer" ip daddr {sub} ct state established,related counter accept comment "evgenium-wg-entry-in"
+''' if sub else ''
     replace_table('inet','evg_relay',f'''table inet evg_relay {{
  chain input {{ type filter hook input priority -15; policy accept; iifname "{PEER}" counter drop; }}
  chain forward {{

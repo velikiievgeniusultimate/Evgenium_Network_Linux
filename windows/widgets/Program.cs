@@ -67,10 +67,10 @@ internal sealed class Provider:IWidgetProvider {
    if(process==null)throw new IOException("Не удалось запустить приложение.");
    using var limit=new CancellationTokenSource(TimeSpan.FromMinutes(3));await process.WaitForExitAsync(limit.Token);
    if(process.ExitCode!=0){error="Действие не выполнено. Откройте приложение и проверьте токен или запрос Windows.";OpenGui();}
-  }catch(Exception){error="Не удалось выполнить действие. Откройте Evgenium.";}
+  }catch(Exception){error="Не удалось выполнить действие. Откройте EvgeniumVPN.";}
   finally{busy=false;operation.Release();Refresh();}
  }
- private static string MainExecutable(){string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"EvgeniumNetwork","Evgenium.exe");if(!File.Exists(path))throw new FileNotFoundException("Установите основное приложение Evgenium.");return path;}
+ private static string MainExecutable(){string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"EvgeniumNetwork","Evgenium.exe");if(!File.Exists(path))throw new FileNotFoundException("Установите основное приложение EvgeniumVPN.");return path;}
  private static void OpenGui(){Process.Start(new ProcessStartInfo(MainExecutable()){UseShellExecute=true});}
  private void Refresh(){if(Interlocked.Exchange(ref polling,1)!=0)return;try{foreach(var item in widgets)if(item.Value)Update(item.Key);}finally{Volatile.Write(ref polling,0);}}
  private void Update(string id){try{WidgetManager.GetDefault().UpdateWidget(new WidgetUpdateRequestOptions(id){Template=Card.Template,Data=Card.Data(Card.ReadState(),busy,error),CustomState="",IsPlaceholderContent=false});}catch(COMException){}catch(IOException){} }

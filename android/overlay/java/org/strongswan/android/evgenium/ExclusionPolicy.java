@@ -343,7 +343,7 @@ public final class ExclusionPolicy {
       throw new IllegalArgumentException("Укажите корректное имя пакета Android, например ru.sberbankmobile.");
     }
     if (isSelfPackage(pkg, selfPackage)) {
-      throw new IllegalArgumentException("Нельзя исключить само приложение Evgenium Network.");
+      throw new IllegalArgumentException("Нельзя исключить само приложение EvgeniumVPN.");
     }
     return pkg;
   }

@@ -14,6 +14,8 @@ import shutil
 import signal
 import socket
 import platform
+import urllib.error
+import urllib.parse
 import urllib.request
 import ssl
 import stat
@@ -78,6 +80,8 @@ CANDIDATES = (
  {'id':'ee-tls','address':'38.180.164.67','identity':'38.180.164.67','port':443,'tls':True,'label':'Эстония через TLS'},
  {'id':'ee-evgt','address':'38.180.164.67','identity':'38.180.164.67','port':443,'tls':False,'evgt':True,'label':'Эстония через EvgeniumTunnel'},
  {'id':'ee-evgt-ru','address':'38.180.164.67','identity':'38.180.164.67','port':443,'tls':False,'evgt':True,'transport_address':SERVER,'transport_port':24579,'label':'EvgeniumTunnel · HSVDS → Эстония'},
+ {'id':'ee-evgt-rs','address':'38.180.164.67','identity':'38.180.164.67','port':443,'tls':False,'evgt_rs':True,'transport_address':'38.180.164.67','transport_port':24582,'label':'EvgeniumTunnel-RS · Эстония'},
+ {'id':'ee-evgt-ru-rs','address':SERVER,'identity':SERVER,'port':443,'tls':False,'evgt_rs':True,'transport_address':SERVER,'transport_port':24583,'label':'EvgeniumTunnel-RS · HSVDS → Эстония'},
 )
 ACTIVE = CANDIDATES[0]
 rank_api = None
@@ -118,6 +122,42 @@ EVGT_ASSETS = {
  'riscv64': ('riscv64','fc0c14c0fb4bd0aec22d771bad2131f7a5df059d6f7fb537c465f1f2ae25a21f'),
 }
 
+_OFFICIAL_ARCH_REPOS = frozenset({
+    'core','extra','multilib','community',
+    'core-testing','extra-testing','multilib-testing','community-testing',
+    'core-staging','extra-staging','multilib-staging','testing','staging','alarm',
+})
+
+
+def find_evgt_rs_binary():
+    for candidate in (
+        Path('/opt/vpn-manager/bin/evgenium-tunnel-rs'),
+        Path('/usr/local/bin/evgenium-tunnel-rs'),
+        ROOT / 'evgenium-tunnel-rs',
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    found = shutil.which('evgenium-tunnel-rs')
+    return Path(found) if found else None
+
+
+def build_evgt_rs_carrier(binary, candidate):
+    remote_host = candidate.get('transport_address', candidate['address'])
+    remote_port = candidate.get('transport_port', 24582)
+    server_name = candidate.get('server_name') or candidate.get('identity')
+    cmd = [
+        str(binary), '--mode', 'client',
+        '--listen', '127.0.0.1:24573',
+        '--remote', f'{remote_host}:{remote_port}',
+        '--cert', str(ROOT / 'client.pem'),
+        '--key', str(ROOT / 'client-key.pem'),
+        '--ca', str(ROOT / 'ca.pem'),
+    ]
+    if server_name:
+        cmd.extend(['--server-name', server_name])
+    return cmd
+
+
 def ensure_evgt_binary():
     asset=EVGT_ASSETS.get(platform.machine())
     if asset is None:raise RuntimeError('evgt_arch_unsupported')
@@ -128,7 +168,35 @@ def ensure_evgt_binary():
         path.chmod(0o700);return path
     ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
     url='https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/evgenium-tunnel-v'+EVGT_VERSION+'/evgenium-tunnel-linux-'+arch
-    with urllib.request.urlopen(url,timeout=30) as response:blob=response.read(16*1024*1024+1)
+    parsed=urllib.parse.urlsplit(url)
+    if parsed.scheme!='https' or (parsed.hostname or '').lower() not in {'github.com','objects.githubusercontent.com','release-assets.githubusercontent.com'}:
+        raise RuntimeError('evgt_binary_untrusted_origin')
+    blob=None
+    last_error=None
+    for attempt in range(1,5):
+        if STOP:raise RuntimeError('cancelled')
+        try:
+            with urllib.request.urlopen(url,timeout=30) as response:
+                blob=response.read(16*1024*1024+1)
+            break
+        except urllib.error.HTTPError as exc:
+            last_error=exc
+            if int(exc.code) not in {408,425,429,500,502,503,504} or attempt>=4:
+                raise
+        except urllib.error.URLError as exc:
+            if isinstance(getattr(exc,'reason',None),ssl.SSLCertVerificationError) or attempt>=4:
+                raise
+            last_error=exc
+        except (TimeoutError,socket.timeout,ConnectionResetError,BrokenPipeError,OSError) as exc:
+            last_error=exc
+            if attempt>=4:
+                raise
+        delay=min(4,attempt)
+        for _ in range(delay*10):
+            if STOP:raise RuntimeError('cancelled')
+            time.sleep(.1)
+    if blob is None:
+        raise RuntimeError('evgt_binary_download_failed') from last_error
     if len(blob)>16*1024*1024 or hashlib.sha256(blob).hexdigest()!=digest:
         raise RuntimeError('evgt_binary_checksum_failed')
     tmp=path.with_name(path.name+'.new')
@@ -140,21 +208,60 @@ def ensure_evgt_binary():
     return path
 
 
+@contextlib.contextmanager
+def arch_pacman_args(packages):
+    base=['pacman','-S','--needed','--noconfirm',*packages]
+    if not shutil.which('pacman-conf') or not Path('/var/lib/pacman/sync').is_dir():
+        yield base
+        return
+    resolved=subprocess.run(['pacman-conf'],text=True,capture_output=True,check=False)
+    db_cp=subprocess.run(['pacman-conf','DBPath'],text=True,capture_output=True,check=False)
+    db_path=db_cp.stdout.strip()
+    if resolved.returncode!=0 or db_cp.returncode!=0 or not db_path.startswith('/') or not Path(db_path).is_dir():
+        yield base
+        return
+    filtered_lines=[]
+    keep_section=True
+    skipped_any=False
+    for line in resolved.stdout.splitlines():
+        m=re.fullmatch(r'\[([^]]+)\]',line.strip())
+        if m:
+            repo=m.group(1)
+            keep_section=True
+            if repo!='options' and not (Path(db_path)/'sync'/(repo+'.db')).is_file():
+                if repo in _OFFICIAL_ARCH_REPOS:
+                    raise RuntimeError(f'Нет базы официального репозитория {repo}. Выполните sudo pacman -Syu.')
+                keep_section=False
+                skipped_any=True
+        if keep_section:
+            filtered_lines.append(line)
+    if not skipped_any:
+        yield base
+        return
+    with tempfile.TemporaryDirectory(prefix='evg-pacman-') as td:
+        conf=Path(td)/'pacman.conf'
+        conf.write_text('\n'.join(filtered_lines)+'\n')
+        yield ['pacman','--config',str(conf),'-S','--needed','--noconfirm',*packages]
+
+
 def ensure_dependencies():
     if charon_binary() and all(shutil.which(p) for p in ('swanctl','ip','nft','curl','openssl','conntrack')):
         ensure_evgt_binary()
         return
     stage('dependencies', 'Устанавливаю необходимые системные компоненты VPN.', 3, active=False)
     if shutil.which('pacman'):
-        args = ['pacman','-S','--needed','--noconfirm','strongswan','iproute2','nftables','curl','openssl','ca-certificates','conntrack-tools']
+        pkgs=['strongswan','iproute2','nftables','curl','openssl','ca-certificates','conntrack-tools']
+        with arch_pacman_args(pkgs) as args:
+            command(args, timeout=300)
     elif shutil.which('dnf'):
         args = ['dnf','install','-y','--setopt=install_weak_deps=False','strongswan','iproute','nftables','curl','openssl','ca-certificates','conntrack-tools']
+        command(args, timeout=300)
     elif shutil.which('apt-get'):
         command(['apt-get','update'],timeout=300)
         args = ['apt-get','install','-y','--no-install-recommends','charon-systemd','strongswan-swanctl','libstrongswan-standard-plugins','libcharon-extra-plugins','iproute2','nftables','curl','openssl','ca-certificates','conntrack']
+        command(args, timeout=300)
     else:
         raise RuntimeError('Автоматическая установка клиента поддерживает Arch, Fedora и Debian/Ubuntu.')
-    command(args, timeout=300)
     if not charon_binary() or not all(shutil.which(p) for p in ('swanctl','conntrack')):
         raise RuntimeError('Пакет strongSwan не предоставил необходимые программы.')
     ensure_evgt_binary()
@@ -205,8 +312,8 @@ def full_firewall():
  chain forward {{ type filter hook forward priority -30; policy drop;
   iifname "{HOST}" ip saddr {CLIENT} ip daddr {{ {SERVER} }} udp dport {IKE_PORT} accept
   iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 udp dport 443 accept
-  iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 tcp dport {{ 24571, 24578 }} accept
-  iifname "{HOST}" ip saddr {CLIENT} ip daddr 195.209.211.163 tcp dport 24579 accept
+  iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
+  iifname "{HOST}" ip saddr {CLIENT} ip daddr 195.209.211.163 tcp dport {{ 24579, 24583 }} accept
   iifname "{HOST}" ip saddr {CLIENT} ip daddr {{ {SERVER} }} tcp dport 8443 accept
   oifname "{HOST}" ip daddr {CLIENT} ct state established,related accept
   meta nfproto ipv4 oifname "{FULL_HOST}" accept
@@ -267,8 +374,8 @@ table netdev evn_full_wire {{
  chain egress {{ type filter hook egress device "{PEER}" priority 0; policy drop;
   ether type arp accept
   ip daddr {address} udp dport {ACTIVE['port']} accept
-  ip daddr 38.180.164.67 tcp dport {{ 24571, 24578 }} accept
-  ip daddr 195.209.211.163 tcp dport 24579 accept
+  ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
+  ip daddr 195.209.211.163 tcp dport {{ 24579, 24583 }} accept
   ip daddr {address} tcp dport 8443 accept
  }}
 }}'''
@@ -328,11 +435,12 @@ def selected_host_egress():
     return observed
 
 
-def path_healthy(daemon):
+def path_healthy(daemon, check_egress=True):
     # The private diagnostic HTTP collector is not part of the VPN data plane.
     # Its outage/restart must not discard a working route's three-loss budget.
     return (daemon.poll() is None and installed()
-            and (TLS_PROCESS is None or TLS_PROCESS.poll() is None) and egress_health())
+            and (TLS_PROCESS is None or TLS_PROCESS.poll() is None)
+            and (not check_egress or egress_health()))
 
 
 def retire_previous_connections(addresses):
@@ -945,14 +1053,15 @@ def namespace():
 
 def physical_route():
     routes = json.loads(command(['ip', '-j', '-4', 'route', 'show', 'table', 'main', 'default']).stdout)
-    candidates = [r for r in routes if r.get('gateway') and r.get('dev') and
+    candidates = [r for r in routes if r.get('dev') and
                   not r['dev'].startswith(('tun', 'xray', 'wg', 'evn-'))]
     if not candidates:
         raise RuntimeError('no_physical_route')
-    route = min(candidates, key=lambda r: r.get('metric', 0))
+    route = min(candidates, key=lambda r: (0 if r.get('gateway') else 1, r.get('metric', 0)))
     if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}', route['dev']):
         raise RuntimeError('invalid_interface')
-    ipaddress.IPv4Address(route['gateway'])
+    if route.get('gateway'):
+        ipaddress.IPv4Address(route['gateway'])
     return route
 
 
@@ -966,8 +1075,8 @@ def host_rules(iface, previous_forward=True):
   type filter hook forward priority -20; policy accept;
   iifname "{HOST}" ip daddr {{ {SERVER} }} udp dport {IKE_PORT} accept
   iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 udp dport 443 accept
-  iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 tcp dport {{ 24571, 24578 }} accept
-  iifname "{HOST}" ip saddr {CLIENT} ip daddr 195.209.211.163 tcp dport 24579 accept
+  iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
+  iifname "{HOST}" ip saddr {CLIENT} ip daddr 195.209.211.163 tcp dport {{ 24579, 24583 }} accept
   iifname "{HOST}" ip daddr {{ {SERVER} }} tcp dport 8443 accept
   iifname "{HOST}" drop
   oifname "{HOST}" ip saddr {{ {SERVER}, 38.180.164.67 }} ct state established,related accept
@@ -1014,7 +1123,8 @@ def setup_network():
     if ACTIVE.get('transport_address'):
         inside(['ip','rule','add','priority','89','to',ACTIVE['transport_address']+'/32',
                 'ipproto','tcp','dport',str(ACTIVE['transport_port']),'lookup','main'])
-    command(['ip', 'route', 'add', 'table', str(TABLE), 'default', 'via', route['gateway'], 'dev', route['dev']])
+    via_args = ['via', route['gateway']] if route.get('gateway') else []
+    command(['ip', 'route', 'add', 'table', str(TABLE), 'default', *via_args, 'dev', route['dev']])
     for address in ENDPOINTS:
         command(['ip', 'rule', 'add', 'priority', str(PRIORITY), 'from', CLIENT+'/32',
                  'to', address+'/32', 'lookup', str(TABLE)])
@@ -1195,8 +1305,8 @@ secrets {{ private-client {{ file = {ROOT}/client-key.pem }} }}
   ip daddr 127.0.0.1 udp dport 24573 accept
   oifname "{FULL_PEER}" ip daddr 172.29.247.1 meta l4proto {{ tcp, udp }} th sport 53 accept
   ip daddr {address} udp dport {ACTIVE['port']} accept
-  ip daddr 38.180.164.67 tcp dport {{ 24571, 24578 }} accept
-  ip daddr 195.209.211.163 tcp dport 24579 accept
+  ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
+  ip daddr 195.209.211.163 tcp dport {{ 24579, 24583 }} accept
   meta skuid 0 ip daddr {address} tcp dport 8443 accept
   meta nfproto ipv4 ipsec out reqid {REQID} accept
  }}
@@ -1472,8 +1582,12 @@ def start_candidate(candidate,identity):
     write(ROOT/'active-path.json',json.dumps({'id':candidate['id']}))
     setup_network()
     daemon_configs(identity,candidate['address'])
-    if candidate['tls'] or candidate.get('evgt'):
-        if candidate.get('evgt'):
+    if candidate['tls'] or candidate.get('evgt') or candidate.get('evgt_rs'):
+        if candidate.get('evgt_rs'):
+            binary=find_evgt_rs_binary()
+            if binary is None:raise RuntimeError('evgt_rs_unavailable')
+            carrier=build_evgt_rs_carrier(binary,candidate)
+        elif candidate.get('evgt'):
             binary=ensure_evgt_binary()
             carrier=[str(binary),'-mode','client','-server',candidate.get('transport_address',candidate['address'])+':'+str(candidate.get('transport_port',24578)),'-server-name',candidate['identity'],
                      '-udp-listen','127.0.0.1:24573','-udp-peer',CLIENT+':4500',
@@ -1481,14 +1595,14 @@ def start_candidate(candidate,identity):
         else:carrier=['/usr/local/sbin/vpnctl','internal-tls-client']
         TLS_PROCESS=subprocess.Popen(['ip','netns','exec',NS,*carrier],
                                      stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                                     stderr=None if candidate.get('evgt') else subprocess.DEVNULL)
+                                     stderr=None if (candidate.get('evgt') or candidate.get('evgt_rs')) else subprocess.DEVNULL)
         for _ in range(50):
             if STOP:raise RuntimeError('cancelled')
             if TLS_PROCESS.poll() is not None:raise RuntimeError('tls_carrier_stopped')
             if '127.0.0.1:24573' in inside(['ss','-anu'],check=False).stdout:break
             time.sleep(.1)
         else:raise RuntimeError('tls_carrier_not_ready')
-        inside(['nft','-f','-'],data='table ip evn_tls_carrier {\n chain output {\n type nat hook output priority dstnat; policy accept;\n ip daddr 38.180.164.67 udp dport 443 redirect to :24573\n }\n}\n')
+        inside(['nft','-f','-'],data=f"table ip evn_tls_carrier {{\n chain output {{\n type nat hook output priority dstnat; policy accept;\n ip daddr {candidate['address']} udp dport {candidate['port']} redirect to :24573\n }}\n}}\n")
     env={**os.environ,'STRONGSWAN_CONF':str(ROOT/'strongswan.conf')};env.pop('NOTIFY_SOCKET',None)
     daemon=start_daemon(env)
     try:
@@ -1583,7 +1697,7 @@ def worker_once():
                         integrity=None
                     except (OSError,ValueError,subprocess.TimeoutExpired):
                         integrity=None
-                    measurements[candidate['id']]={'ok':True,**speed_sample(2097152),'integrity':integrity}
+                    measurements[candidate['id']]={'ok':True,**speed_sample(2097152 if integrity is True else 1048576),'integrity':integrity}
                 except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired):
                     if STOP:return
                     measurements[candidate['id']]={'ok':False}
@@ -1602,7 +1716,7 @@ def worker_once():
                 dns_warning = activate_full(candidate['address'])
                 stage('connected',connected_message(candidate['label'], dns_warning),100,active=True,path=current,
                       metrics=rank.data['entries'][current],since=int(time.time()),error_code='')
-                failures=0;slow=0;last_traffic=traffic_total();next_speed=time.monotonic()+600+secrets.randbelow(60)
+                failures=0;slow=0;last_traffic=traffic_total();next_speed=time.monotonic()+600+secrets.randbelow(60);next_egress=time.monotonic()+20
                 while not STOP:
                     for _ in range(20 if panic_enabled() else 50):
                         if STOP:break
@@ -1613,12 +1727,16 @@ def worker_once():
                         if DNS_PROCESS is None or DNS_PROCESS.poll() is not None:
                             stage('repairing','Перезапускаю защищённый DNS.',90,active=False,error_code='private_dns_stopped')
                             start_namespace_dns()
-                        healthy=path_healthy(daemon)
+                        now=time.monotonic()
+                        check_egress=bool(failures or now>=next_egress)
+                        healthy=path_healthy(daemon,check_egress=check_egress)
+                        if healthy and check_egress:
+                            next_egress=now+20
                         if healthy:
                             dns_warning = check_system_dns()
                     except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired):healthy=False
                     failures=0 if healthy else failures+1
-                    if failures>=2:raise RuntimeError('path_health_failed')
+                    if failures>=3:raise RuntimeError('path_health_failed')
                     if not healthy:
                         stage('checking','Ответ задерживается. Проверяю текущий маршрут.',90,active=False)
                         continue
@@ -1640,7 +1758,12 @@ def worker_once():
                 # A missing physical interface is not a transport's defeat.
                 try:
                     route=physical_route();carrier=Path('/sys/class/net')/route['dev']/'carrier'
-                    offline=carrier.exists() and carrier.read_text().strip()=='0'
+                    try:
+                        offline=carrier.exists() and carrier.read_text().strip()=='0'
+                    except OSError:
+                        operstate=Path('/sys/class/net')/route['dev']/'operstate'
+                        try:offline=operstate.exists() and operstate.read_text().strip()=='down'
+                        except OSError:offline=False
                 except (OSError,RuntimeError):offline=True
                 if not offline:
                     current=recovery_route(rank,current,selected,panic_enabled())

@@ -29,7 +29,7 @@
             android:ellipsize="end"
             android:letterSpacing="0.08"
             android:maxLines="1"
-            android:text="EVGENIUM / VPN"
+            android:text="EvgeniumVPN"
             android:textColor="#BAA8AF"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -38,7 +38,7 @@
             android:id="@+id/widget_open_app"
             android:layout_width="32dp"
             android:layout_height="32dp"
-            android:contentDescription="Открыть Evgenium Network"
+            android:contentDescription="Открыть EvgeniumVPN"
             android:gravity="center"
             android:text="⚙"
             android:textColor="#FFF1E9"
@@ -50,7 +50,7 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:contentDescription="Включить Evgenium VPN"
+        android:contentDescription="Включить EvgeniumVPN"
         android:gravity="center"
         android:orientation="vertical"
         android:paddingTop="6dp">

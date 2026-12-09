@@ -96,7 +96,7 @@ public class HomeActivity extends Activity {
         applyExclusionsButton.setEnabled(dirty && !Engine.working());
         applyExclusionsButton.setAlpha(applyExclusionsButton.isEnabled() ? 1f : .5f);
       }
-      ui.postDelayed(this, 1000);
+      ui.postDelayed(this, AppUpdates.busy.get() ? 250 : 1000);
     }
   };
   private static void textIfChanged(TextView view, String value) {
@@ -161,7 +161,7 @@ public class HomeActivity extends Activity {
         navigateBack();
     });
     TextView brand = new TextView(this);
-    brand.setText(title == null ? "EVGENIUM / NETWORK" : title);
+    brand.setText(title == null ? "EvgeniumVPN" : title);
     brand.setTextSize(title == null ? 15 : 22);
     brand.setTypeface(Typeface.create("sans-serif-medium", 0));
     brand.setTextColor(INK);
@@ -328,7 +328,8 @@ public class HomeActivity extends Activity {
     exclRow.addView(chevron);
     exclCard.addView(exclRow);
     exclCard.setOnClickListener(v -> exclusions("home"));
-    title(bottom, "Тестовая версия · " + version(), 12).setTextColor(MUTED);
+    boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    title(bottom, (debuggable ? "Тестовая версия · " : "EvgeniumVPN · ") + version(), 12).setTextColor(MUTED);
   }
   private void requestStop() {
     if (!Engine.running) return;
@@ -445,8 +446,8 @@ public class HomeActivity extends Activity {
         toast("Подтвердите добавление виджета на рабочем столе");
       } else {
         new AlertDialog.Builder(this)
-            .setTitle("Виджет Evgenium VPN")
-            .setMessage("Удерживайте пустое место на главном экране → «Виджеты» → «Evgenium VPN». "
+            .setTitle("Виджет EvgeniumVPN")
+            .setMessage("Удерживайте пустое место на главном экране → «Виджеты» → «EvgeniumVPN». "
                 + "Виджет растягивается от 1×1 до любого размера и включает VPN в одно нажатие.")
             .setPositiveButton("Понятно", null)
             .show();
@@ -486,17 +487,30 @@ public class HomeActivity extends Activity {
             + "соединений без VPN в системных настройках.",
         13)
         .setTextColor(MUTED);
-    updateAction = button(c, AppUpdates.status, () -> AppUpdates.check(this));
+    updateAction = button(c, AppUpdates.status, this::showUpdateChannelDialog);
     if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
       button(c, "Перенести токен в релизную версию", this::exportReleaseToken);
-    title(c, "Evgenium " + version() + " · strongSwan · GPLv2+", 12).setTextColor(MUTED);
+    title(c, "EvgeniumVPN " + version() + " · strongSwan · GPLv2+", 12).setTextColor(MUTED);
+  }
+  private void showUpdateChannelDialog() {
+    if (AppUpdates.busy.get()) return;
+    String[] labels = {
+        UpdatePolicy.channelLabel(UpdatePolicy.CHANNEL_STABLE) + " (stable)",
+        UpdatePolicy.channelLabel(UpdatePolicy.CHANNEL_EXPERIMENTAL) + " (experimental)"
+    };
+    new AlertDialog.Builder(this)
+        .setTitle("Канал обновлений")
+        .setItems(labels, (d, which) -> AppUpdates.check(this,
+            which == 1 ? UpdatePolicy.CHANNEL_EXPERIMENTAL : UpdatePolicy.CHANNEL_STABLE))
+        .setNegativeButton("Отмена", null)
+        .show();
   }
   private void exportReleaseToken() {
     try {
       android.content.pm.PackageInfo target = getPackageManager().getPackageInfo(UpdatePolicy.PACKAGE, AppUpdates.flags());
       if (!UpdatePolicy.SIGNER.equals(AppUpdates.signer(target))) throw new SecurityException();
       new AlertDialog.Builder(this).setTitle("Перенести доступ?")
-        .setMessage("Токен будет передан установленной релизной версии Evgenium на этом телефоне. Затем подтвердите его там.")
+        .setMessage("Токен будет передан установленной релизной версии EvgeniumVPN на этом телефоне. Затем подтвердите его там.")
         .setNegativeButton("Отмена", null).setPositiveButton("Перенести", (d,w) -> {
           try {
             startActivity(new Intent().setClassName(UpdatePolicy.PACKAGE, HomeActivity.class.getName())
@@ -562,14 +576,26 @@ public class HomeActivity extends Activity {
         Credentials.enroll(getApplicationContext(), value);
         enrollmentMessage = "Токен подтверждён";
       } catch (Exception e) {
-        android.util.Log.w("Evgenium", "enrollment_failed_"+e.getClass().getSimpleName());
-        enrollmentMessage = "Не удалось подтвердить токен. Проверьте токен и подключение."
+        android.util.Log.w("Evgenium", "enrollment_failed_" + e.getClass().getSimpleName());
+        enrollmentMessage = describeEnrollError(e)
             + (hadAccess ? " Предыдущий доступ сохранён." : "");
       } finally {
         enrollingToken = false;
         enrollmentRevision++;
       }
     }).start();
+  }
+  private static String describeEnrollError(Exception e) {
+    String msg = e.getMessage() == null ? "" : e.getMessage();
+    if ("enrollment_rejected".equals(msg) || "bootstrap_rejected".equals(msg)
+        || "HTTP_401".equals(msg) || "HTTP_403".equals(msg))
+      return "Токен отклонён сервером. Проверьте правильность токена.";
+    if (e instanceof java.net.SocketTimeoutException)
+      return "Превышено время ожидания сервера при проверке токена. Проверьте подключение.";
+    if (e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException
+        || e instanceof javax.net.ssl.SSLException || e instanceof IOException)
+      return "Не удалось связаться с сервером регистрации. Проверьте подключение к интернету.";
+    return "Не удалось подтвердить токен. Проверьте токен и подключение.";
   }
   private void rename() {
     if (enrollingToken) { toast("Дождитесь подтверждения токена"); return; }
@@ -1333,6 +1359,12 @@ public class HomeActivity extends Activity {
     if (liveSupport != null) { liveSupport.dismiss(); liveSupport = null; }
     ui.removeCallbacks(refresh);
     super.onPause();
+  }
+  @Override
+  protected void onDestroy() {
+    if (liveSupport != null) { liveSupport.dismiss(); liveSupport = null; }
+    ui.removeCallbacksAndMessages(null);
+    super.onDestroy();
   }
   @Override
   protected void onNewIntent(Intent i) {

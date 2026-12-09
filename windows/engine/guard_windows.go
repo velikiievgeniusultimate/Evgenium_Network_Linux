@@ -24,7 +24,7 @@ func ruleID(name string) wf.RuleID {
 	return *(*wf.RuleID)(unsafe.Pointer(&b[0]))
 }
 func addRule(s *wf.Session, sub wf.SublayerID, name string, layer wf.LayerID, weight uint64, action wf.Action, conditions ...*wf.Match) error {
-	return s.AddRule(&wf.Rule{ID: ruleID(sub.String() + "/" + layer.String() + "/" + name), Name: "Evgenium Network: " + name, Layer: layer, Sublayer: sub, Provider: provider, Weight: weight, Action: action, Persistent: true, Conditions: conditions})
+	return s.AddRule(&wf.Rule{ID: ruleID(sub.String() + "/" + layer.String() + "/" + name), Name: "EvgeniumVPN: " + name, Layer: layer, Sublayer: sub, Provider: provider, Weight: weight, Action: action, Persistent: true, Conditions: conditions})
 }
 func removeRules(s *wf.Session, sub wf.SublayerID) error {
 	rules, e := s.Rules()
@@ -50,7 +50,7 @@ func ensureObjects(s *wf.Session) error {
 		found = found || p.ID == provider
 	}
 	if !found {
-		if e = s.AddProvider(&wf.Provider{ID: provider, Name: "Evgenium Network", Persistent: true}); e != nil {
+		if e = s.AddProvider(&wf.Provider{ID: provider, Name: "EvgeniumVPN", Persistent: true}); e != nil {
 			return e
 		}
 	}
@@ -64,7 +64,7 @@ func ensureObjects(s *wf.Session) error {
 			found = found || v.ID == id
 		}
 		if !found {
-			if e = s.AddSublayer(&wf.Sublayer{ID: id, Name: "Evgenium Network protection", Provider: provider, Weight: 0xffff, Persistent: true}); e != nil {
+			if e = s.AddSublayer(&wf.Sublayer{ID: id, Name: "EvgeniumVPN protection", Provider: provider, Weight: 0xffff, Persistent: true}); e != nil {
 				return e
 			}
 		}
@@ -247,7 +247,7 @@ func fillGuard(s *wf.Session, sub wf.SublayerID, c Config, luid uint64) error {
 				if e != nil || !p.Addr().Is4() {
 					continue
 				}
-				if p.Overlaps(netip.MustParsePrefix("10.78.0.0/24")) || p.Overlaps(netip.MustParsePrefix("198.18.254.0/30")) {
+				if overlapsReservedVPN(p) {
 					continue
 				}
 				if e = addRule(s, sub, fmt.Sprintf("network-%d", i), layer, 900, wf.ActionPermit, &wf.Match{Field: wf.FieldIPRemoteAddress, Op: wf.MatchTypeEqual, Value: p}); e != nil {
@@ -277,7 +277,7 @@ func fillGuard(s *wf.Session, sub wf.SublayerID, c Config, luid uint64) error {
 	return nil
 }
 func updateGuard(c Config, luid uint64) error {
-	s, e := wf.New(&wf.Options{Name: "Evgenium Network protection"})
+	s, e := wf.New(&wf.Options{Name: "EvgeniumVPN protection"})
 	if e != nil {
 		return e
 	}
@@ -295,7 +295,7 @@ func updateGuard(c Config, luid uint64) error {
 	})
 }
 func removeGuard() error {
-	s, e := wf.New(&wf.Options{Name: "Evgenium Network disconnect"})
+	s, e := wf.New(&wf.Options{Name: "EvgeniumVPN disconnect"})
 	if e != nil {
 		return e
 	}

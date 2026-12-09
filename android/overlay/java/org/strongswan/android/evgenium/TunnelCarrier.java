@@ -172,6 +172,11 @@ public final class TunnelCarrier implements AutoCloseable {
     int buffer = debug ? s.getSharedPreferences("evgenium", 0).getInt("lab-send-buffer", 0) : 0;
     requestedSendBuffer = buffer == 1048576 || buffer == 4194304 ? buffer : 0;
     power = new TrafficPower(s, debug && s.getSharedPreferences("evgenium", 0).getBoolean("lab-traffic-power", false));
+    if (!lab) {
+      TunnelCarrier previous = active;
+      if (previous != null)
+        previous.close();
+    }
     udp = new DatagramSocket(
         new InetSocketAddress(InetAddress.getByName("127.0.0.1"), localPort));
     udp.setReceiveBufferSize(4 * 1024 * 1024);
@@ -205,12 +210,17 @@ public final class TunnelCarrier implements AutoCloseable {
       try {
         DatagramPacket p = new DatagramPacket(buf, buf.length);
         udp.receive(p);
-        if (peer == null) {
-          peer = p.getSocketAddress();
-          Log.i("Evgenium", "carrier_udp_peer_ready");
-        }
-        if (!peer.equals(p.getSocketAddress()))
+        InetAddress addr = p.getAddress();
+        if (addr == null || !addr.isLoopbackAddress())
           continue;
+        SocketAddress sender = p.getSocketAddress();
+        if (peer == null) {
+          peer = sender;
+          Log.i("Evgenium", "carrier_udp_peer_ready");
+        } else if (!peer.equals(sender)) {
+          peer = sender;
+          Log.i("Evgenium", "carrier_udp_peer_updated");
+        }
         if ((evgt && p.getLength() > 4096) ||
             !queue.offer(Arrays.copyOf(buf, p.getLength()), SystemClock.elapsedRealtime())) {
           dropped++;
@@ -224,6 +234,7 @@ public final class TunnelCarrier implements AutoCloseable {
     }
   }
   private void connectLoop() {
+    long backoffMs = 1000L;
     while (!closed) {
       try {
         if (!laboratory && evgt && SystemClock.elapsedRealtime() < faultUntil) {
@@ -291,6 +302,7 @@ public final class TunnelCarrier implements AutoCloseable {
         }
         }
         heartbeat = evgt ? new Heartbeat(3000, 12000) : null;
+        backoffMs = 1000L;
         offlineSince = 0;
         seq = 0;
         lastRx = SystemClock.elapsedRealtime();
@@ -352,10 +364,11 @@ public final class TunnelCarrier implements AutoCloseable {
       if (!closed) {
         reconnects++;
         try {
-          Thread.sleep(1000);
+          Thread.sleep(backoffMs);
         } catch (InterruptedException e) {
           return;
         }
+        backoffMs = Math.min(5000L, backoffMs * 2L);
       }
     }
   }

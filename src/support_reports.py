@@ -3,7 +3,7 @@ import json,math,platform,re,secrets,time,subprocess
 from pathlib import Path
 PHASES={'off','prepare','token','daemon','handshake','health','measure','routing','connected','checking','repairing','failed','ranking','reference','starting','interrupted','egress_wait'}
 CODES={'','none','other','connection_failed','path_health_failed','confirmed_speed_drop','ranking_exhausted','system_dns_failed','private_dns_stopped','private_dns_not_ready','handshake_failed','estonia_egress_failed','host_egress_failed','enrollment_unavailable','integrity_failed','sa_not_installed','health_failed','command_failed','tls_carrier_stopped','tls_carrier_not_ready'}
-PATHS={'ru-udp','ee-udp','ee-tls','ee-evgt','ee-evgt-ru',''}
+PATHS={'ru-udp','ee-udp','ee-tls','ee-evgt','ee-evgt-ru','ee-evgt-rs','ee-evgt-ru-rs',''}
 XFRM={'XfrmInError','XfrmInNoStates','XfrmInStateProtoError','XfrmInStateSeqError','XfrmInStateExpired','XfrmInStateMismatch','XfrmInTmplMismatch','XfrmInNoPols','XfrmInPolBlock','XfrmOutError','XfrmOutNoStates','XfrmOutStateExpired','XfrmOutPolBlock'}
 NUMBERS=XFRM|{'download_mbps','upload_mbps','latency_ms','score','losses','sample_bytes','rx_bytes','tx_bytes','rx_packets','tx_packets','rx_errors','tx_errors','rx_dropped','tx_dropped'}
 def number(v):
@@ -14,9 +14,9 @@ def clean_bundle(body):
  if not isinstance(body,dict) or body.get('schema')!=1 or body.get('event')!='support_bundle' or body.get('consent') is not True:raise ValueError('consent')
  if not re.fullmatch('[a-f0-9]{32}',str(body.get('report_id',''))):raise ValueError('report_id')
  version=body.get('manager','')
- if not isinstance(version,str) or not re.fullmatch(r'\d+\.\d+\.\d+',version):raise ValueError('version')
+ if not isinstance(version,str) or not re.fullmatch(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?',version):raise ValueError('version')
  if body.get('architecture') not in {'x86_64','aarch64','riscv64','other'}:raise ValueError('architecture')
- if body.get('system') not in {'arch','endeavouros','fedora','steamos','debian','ubuntu','other'}:raise ValueError('system')
+ if body.get('system') not in {'arch','endeavouros','cachyos','manjaro','garuda','artix','fedora','nobara','bazzite','steamos','debian','ubuntu','linuxmint','pop','kali','raspbian','elementary','zorin','lmde','other'}:raise ValueError('system')
  result={k:body[k] for k in ('schema','event','consent','report_id','manager','architecture','system')}
  result['time']=number(body.get('time',0))
  events=body.get('events',[])
@@ -57,9 +57,16 @@ def prepare(tunnel,version):
  except (OSError,ValueError,KeyError):paths={}
  try:network=json.loads(tunnel.full_state().read_text())
  except (OSError,ValueError):network={}
- try:system=platform.freedesktop_os_release().get('ID','other')
- except OSError:system='other'
- if system not in {'arch','endeavouros','fedora','steamos','debian','ubuntu'}:system='other'
+ try:os_rel=platform.freedesktop_os_release()
+ except OSError:os_rel={}
+ distro_id=str(os_rel.get('ID','')).lower().strip()
+ id_like=str(os_rel.get('ID_LIKE','')).lower().split()
+ if distro_id in {'arch','endeavouros','fedora','steamos','debian','ubuntu'}:system=distro_id
+ elif distro_id in {'cachyos','manjaro','garuda','artix'} or 'arch' in id_like:system='arch'
+ elif distro_id in {'nobara','bazzite','ultramarine','rhel','centos','rocky','almalinux'} or 'fedora' in id_like or 'rhel' in id_like:system='fedora'
+ elif distro_id in {'linuxmint','pop','elementary','zorin'} or 'ubuntu' in id_like:system='ubuntu'
+ elif distro_id in {'kali','raspbian','lmde'} or 'debian' in id_like:system='debian'
+ else:system='other'
  arch=platform.machine();arch=arch if arch in {'x86_64','aarch64','riscv64'} else 'other'
  counters={}
  # Only the VPN's own interface, no process list or remote addresses.

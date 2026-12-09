@@ -38,7 +38,7 @@ public class VpnWidgetStateTest {
     VpnWidgetState off = VpnWidgetState.from(false, false, "Отключено");
     assertEquals(VpnWidgetState.VisualState.OFF, off.visual);
     assertEquals("Включить", off.actionTitle);
-    assertEquals("Включить Evgenium VPN", off.contentDescription);
+    assertEquals("Включить EvgeniumVPN", off.contentDescription);
 
     VpnWidgetState connecting = VpnWidgetState.from(false, true, "Подключаю: HSVDS → Эстония");
     assertEquals(VpnWidgetState.VisualState.CONNECTING, connecting.visual);
