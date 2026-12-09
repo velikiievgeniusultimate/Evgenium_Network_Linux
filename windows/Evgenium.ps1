@@ -197,13 +197,18 @@ function Tunnel-Running {
     return ($s -and $s.Status -eq 'Running')
 }
 function Get-LAN {
-    $default=Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
-        Where-Object {$_.InterfaceAlias -ne 'EvgeniumTunnel' -and $_.State -eq 'Alive'} |
+    $default=@(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+        Where-Object {$null -ne $_}) |
+        Where-Object {
+            $alias = if ($_.PSObject.Properties['InterfaceAlias']) { $_.InterfaceAlias } else { '' }
+            $stateOk = (-not $_.PSObject.Properties['State']) -or ($_.State -eq 'Alive')
+            $alias -ne 'EvgeniumTunnel' -and $stateOk
+        } |
         Sort-Object @{Expression={[uint64]$_.RouteMetric+[uint64]$_.InterfaceMetric}},@{Expression={if($_.NextHop -ne '0.0.0.0'){0}else{1}}} |
         Select-Object -First 1
     if (!$default) { return @() }
     return @(Get-NetIPAddress -InterfaceIndex $default.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object {$_.IPAddress -notmatch '^(127\.|169\.254\.)'} |
+        Where-Object {$null -ne $_ -and $_.IPAddress -notmatch '^(127\.|169\.254\.)'} |
         ForEach-Object {$_.IPAddress+'/'+$_.PrefixLength})
 }
 function Write-EngineConfig([switch]$Repair) {

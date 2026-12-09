@@ -75,13 +75,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           before="${{ github.event.before }}"
           if [[ -z "$before" || "$before" =~ ^0+$ ]]; then
             before="HEAD^1"
           fi
-          if git diff --quiet "$before" "$GITHUB_SHA" -- VERSION; then exit 0; fi
-          version=$(cat VERSION)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          published=false
+          if gh release view "v$version" --json isDraft --jq '.isDraft == false' 2>/dev/null | grep -qx true; then
+            published=true
+          fi
+          if [[ "$published" == true ]] && git diff --quiet "$before" "$GITHUB_SHA" -- VERSION; then exit 0; fi
           tag="v$version"
           archive="vpn-manager-$version.tar.gz"
           (cd dist && sha256sum --check "$archive.sha256")
