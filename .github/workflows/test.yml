@@ -35,6 +35,9 @@ jobs:
           /usr/lib/qt6/bin/qmllint --unqualified info src/evgenium_gui.qml
       - name: Offline E2E self-check and suite (Tiers 1-4)
         run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
           python tests/e2e/run_e2e.py --self-check -v
           python tests/e2e/run_e2e.py --tier all --json
       - name: Legacy upgrade and independent repair in disposable filesystem
