@@ -1,7 +1,8 @@
-# EvgeniumVPN Release Verification Report (`M6-T1`)
+# EvgeniumVPN Release Verification Report (`M6`)
 
 **Date:** 2026-12-09 UTC  
 **Repository:** `https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux`  
+**Verified Commit Baseline:** `72e335f85deca428fdd33fdd8aa4a90b5a438570` (`Test Evgenium VPN` CI run `48280827666`; releases `v0.7.0` at `e21255d` and `windows-v0.3.0` at `e049c69`)  
 **Product Name:** `EvgeniumVPN` (rebranded from `Evgenium Network` / `evgenium_network_linux` while preserving repository slug, system paths, Android `applicationId`, and self-updater URLs for seamless upgrades from `0.6.6`, `0.2.11`, and `0.2.11-beta`).
 
 ---
@@ -52,10 +53,34 @@ Executed `python3 tests/e2e/starfive_dual_path_harness.py --live --json` against
   - `evgenium-starfive-tunnel.service`: `active` -> `active`
   - `starfive-vpn-watchdog.timer`: `active` -> `active`
   - `vpn status --json`: `active: true`, `tunnel.path: "ru-udp"`, `tunnel.metrics.ok: true`, `policy.mode: "include"` (unchanged)
-  - `sudo -n nft -s -t list table inet firewall | sha256sum`: `4cdaf9c556383776135e9c0b5376dbd4fdf668e5281152d5a1edf8871dde6c09` (identical before & after)
+  - `sudo -n nft -s -t list table inet firewall | sha256sum`: `a61526ec9eb59e651e6e3d4680f8638734f6e0c82cd855cd74f6eb9c149b0a49` (harness stripped `firewall_sha256`: `672179c36b15c1e8676e1644394b76c43587b738df98d8c2dcc0944d4cfd7cc2`, identical before & after)
   - `leaked_test_netns`: `[]`
 - **Dual-Path Probes (`simultaneous_coexistence: true`, `ok: true`):**
-  - `legacy_hsvds` (`195.209.211.163:24579`): `ok: true` (`rtt_ms: 31.92`, `netns_only_lo: true`)
-  - `new_rust_hsvds` (`195.209.211.163:24583`): `ok: true` (`rtt_ms: 2.83`, `netns_only_lo: true`)
-  - `legacy_estonia` (`38.180.164.67:24571`): direct RU→EE probe failed (`ERR:timed out`, documented upstream blackhole on `38.180.164.67`); verified `evg-direct` netns loopback `127.0.0.1:24571` via `HSVDS -> evg-link` (`10.203.81.1`), `ok: true`, `via: "hsvds-evg-link"`, `direct_ru_ee_blackholed: true`
-  - `new_rust_estonia` (`38.180.164.67:24582`): direct RU→EE probe failed (`ERR:timed out`); verified `evg-direct` netns loopback `127.0.0.1:24582` via `HSVDS -> evg-link` (`10.203.81.1`), `ok: true`, `via: "hsvds-evg-link"`, `direct_ru_ee_blackholed: true`
+  - `legacy_hsvds` (`195.209.211.163:24579`): `ok: true` (`rtt_ms: 32.25`, `netns_only_lo: true`)
+  - `new_rust_hsvds` (`195.209.211.163:24583`): `ok: true` (`rtt_ms: 2.9`, `netns_only_lo: true`)
+  - `legacy_estonia` (`38.180.164.67:24571`): direct RU→EE probe failed (`ERR:timed out`, documented upstream blackhole on `38.180.164.67`); verified `evg-direct` netns loopback `127.0.0.1:24571` via `HSVDS -> evg-link` (`10.203.81.1`), `ok: true`, `rtt_ms: 2.89`, `via: "hsvds-evg-link"`, `direct_ru_ee_blackholed: true`
+  - `new_rust_estonia` (`38.180.164.67:24582`): direct RU→EE probe failed (`ERR:timed out`); verified `evg-direct` netns loopback `127.0.0.1:24582` via `HSVDS -> evg-link` (`10.203.81.1`), `ok: true`, `rtt_ms: 0.14`, `via: "hsvds-evg-link"`, `direct_ru_ee_blackholed: true`
+- **Full StarFive Speed & Connection Benchmarks (`docs/BENCHMARKS_BASELINE.md`):**
+  - **Direct Baseline (`eth0` via `evn-policy`):** `91.09 Mbps` down (8 MiB CF) / `95.77 Mbps` up (8 MiB CF)
+  - **`ru-wg` (`195.209.211.163:51820`):** `38.12 Mbps` down (8 MiB CF), `67.04 ms` ping (`1.1.1.1`, 0% loss)
+  - **`ru-udp` (`195.209.211.163:24550`, `AF_UNIX` bridged):** `34.13 Mbps` down (8 MiB collector) / `26.37 Mbps` down (8 MiB CF), `64.39 ms` ping (`1.1.1.1`, 0% loss)
+  - **`ru-tcp` (`195.209.211.163:24580`):** `26.05 Mbps` down (8 MiB CF), `73.50 ms` ping
+  - **`ru-xhttp` (`195.209.211.163:24581`):** `23.33 Mbps` down (8 MiB CF), `67.64 ms` ping
+
+---
+
+## 4. Final E2E Tiers 0–4 & GitHub Release Parity Verification
+
+- **Tier 0 Self-Check (`python3 tests/e2e/run_e2e.py --self-check -v`):** **`8/8 PASS`** (`fail=0`, `errors=0`, `skipped=0`)
+- **Live E2E Tiers 1–4 (`EVG_E2E_LIVE_STARFIVE=1 EVG_E2E_LIVE_GITHUB=1 python3 tests/e2e/run_e2e.py --tier all --json`):** **`149/157 PASS`** (`unexpected_failures=0`, `skipped=0`):
+  - **Tier 1 (Category-Partition Happy-Path):** `64/69` (`4` `[AWAITING M5/M6]` failures, `1` error — all `5` strictly owner-`release.p12`-gated Android `F11`/`F13` checks)
+  - **Tier 2 (BVA & Negative):** `65/65` (**100% PASS**)
+  - **Tier 3 (Cross-Feature Pairwise):** `14/15` (`1` `[AWAITING M5/M6]` failure — strictly owner-`release.p12`-gated Android `beta.json` `vc=22`)
+  - **Tier 4 (Real-World Application Scenarios):** `6/8` (`2` `[AWAITING M5/M6]` failures — `test_scenario_04` and `test_scenario_08`, strictly owner-`release.p12`-gated Android `F11`/`F13` checks)
+  - All `8` non-passing checks across Tiers 1–4 are strictly the owner-`release.p12`-gated Android `F11`/`F13` checks (`android-v0.3.0` unpublished, `releases/android/{stable,experimental}.json` `pending_signing_key: true`, `beta.json` at `vc=22`).
+- **Live GitHub Release Parity (`python3 tests/e2e/github_release_e2e.py --live --json`):** Confirms `v0.7.0` and `windows-v0.3.0` non-draft/non-prerelease asset digest parity and HTTP `200` reachability, with strictly the `5` `release.p12`-gated Android checks failing.
+- **Unit, Contract & Cargo Suites:**
+  - `python3 -m unittest discover -s tests -v`: **`217/217 OK`** (including `5/5` consecutive passes on `tests.test_public_ports` after fixing TCP+UDP ephemeral port acquisition)
+  - `python3 -m unittest discover -s windows -p "test_*.py" -v`: **`13/13 OK`** (`skipped=3` Windows-only handle/runner skips on Linux)
+  - `python3 -m unittest android/tests/test_android_m5_contracts.py -v`: **`7/7 OK`**
+  - `cargo test --manifest-path transport/evgenium-tunnel-rs/Cargo.toml`: **`8/8 passed`** (`6` unit + `2` integration)

@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import errno
 import os
 from pathlib import Path
 import sys
@@ -39,10 +40,20 @@ class PublicPortTest(unittest.IsolatedAsyncioTestCase):
                 self.transport = transport
             def datagram_received(self, data, addr):
                 self.transport.sendto(data,addr)
-        service = await asyncio.start_server(echo,'127.0.0.1',0)
-        local = service.sockets[0].getsockname()[1]
         loop = asyncio.get_running_loop()
-        udp, _ = await loop.create_datagram_endpoint(Echo,local_addr=('127.0.0.1',local))
+        for _ in range(64):
+            service = await asyncio.start_server(echo,'127.0.0.1',0)
+            local = service.sockets[0].getsockname()[1]
+            try:
+                udp, _ = await loop.create_datagram_endpoint(Echo,local_addr=('127.0.0.1',local))
+                break
+            except OSError as exc:
+                service.close()
+                await service.wait_closed()
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+        else:
+            raise RuntimeError('Failed to acquire a free TCP+UDP port on 127.0.0.1')
         try:
             with patch.object(client,'channel',dial):
                 with self.assertRaises(ValueError):
