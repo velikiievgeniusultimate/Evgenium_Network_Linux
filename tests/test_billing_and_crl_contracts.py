@@ -781,6 +781,7 @@ class CryptoCrlAndEstoniaSyncContractTests(unittest.TestCase):
                 )
                 imp.stdin.write(json.dumps(payload))
                 imp.stdin.close()
+                imp.stdin = None
 
                 # Neither step() nor import can proceed while holder owns LOCK_EX
                 self.assertFalse(step_done.wait(timeout=0.15))
@@ -788,6 +789,7 @@ class CryptoCrlAndEstoniaSyncContractTests(unittest.TestCase):
 
                 # Release holder lock; both watch.step and revocation-import complete cleanly
                 holder.stdin.close()
+                holder.stdin = None
                 holder.wait(timeout=5)
                 th.join(timeout=5)
                 out, err = imp.communicate(timeout=5)
