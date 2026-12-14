@@ -20,6 +20,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
@@ -967,5 +968,126 @@ public class TunProxyMuxRegressionTest {
     ProxyPolicy.State restored = ProxyPolicy.fromJson(s.toJsonString(codec), codec);
     assertEquals(s, restored);
     assertEquals("  p\t\"\\  ", restored.findById(p2.id).password);
+  }
+
+  @Test
+  public void concurrentUdpSessionsNeverStarveTcpDials() throws Exception {
+    try (DatagramSocket udpRelay = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
+        ServerSocket ss = new ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))) {
+      final int relayPort = udpRelay.getLocalPort();
+      final AtomicBoolean running = new AtomicBoolean(true);
+      Thread server =
+          new Thread(
+              () -> {
+                while (running.get() && !ss.isClosed()) {
+                  try {
+                    final Socket c = ss.accept();
+                    new Thread(
+                            () -> {
+                              try (Socket sock = c) {
+                                DataInputStream din = new DataInputStream(sock.getInputStream());
+                                OutputStream out = sock.getOutputStream();
+                                din.readUnsignedByte();
+                                int nm = din.readUnsignedByte();
+                                din.readFully(new byte[nm]);
+                                out.write(new byte[] {0x05, 0x00});
+                                out.flush();
+                                byte[] req = new byte[10];
+                                din.readFully(req);
+                                if (req[1] == 0x03) {
+                                  // UDP ASSOCIATE: keep control connection open until client closes
+                                  out.write(
+                                      new byte[] {
+                                        0x05,
+                                        0x00,
+                                        0x00,
+                                        0x01,
+                                        127,
+                                        0,
+                                        0,
+                                        1,
+                                        (byte) (relayPort >>> 8),
+                                        (byte) (relayPort & 0xFF)
+                                      });
+                                  out.flush();
+                                  while (running.get() && sock.getInputStream().read() >= 0) {}
+                                } else if (req[1] == 0x01) {
+                                  out.write(new byte[] {0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0});
+                                  out.flush();
+                                  out.write("191.102.136.112".getBytes(StandardCharsets.US_ASCII));
+                                  out.flush();
+                                }
+                              } catch (IOException ignored) {
+                              }
+                            })
+                        .start();
+                  } catch (IOException e) {
+                    break;
+                  }
+                }
+              });
+      server.start();
+
+      ProxyPolicy.ProxyEntry proxy =
+          ProxyPolicy.ProxyEntry.create(
+              "BurstTest",
+              ProxyPolicy.PROTOCOL_SOCKS5,
+              false,
+              "127.0.0.1",
+              ss.getLocalPort(),
+              "",
+              "");
+      BlockingQueue<byte[]> toTun = new LinkedBlockingQueue<>();
+      TunProxyMux.PacketSink sink =
+          new TunProxyMux.PacketSink() {
+            @Override
+            public void toTun(byte[] p, int l) {
+              if (IpPacket.isTcp(p, l)) {
+                toTun.offer(Arrays.copyOf(p, l));
+              }
+            }
+
+            @Override
+            public void toCharon(byte[] p, int l) {}
+          };
+      TunProxyMux.RouteLookup lookup =
+          new TunProxyMux.RouteLookup() {
+            @Override
+            public TunProxyMux.RouteMatch resolveIpv4(
+                int proto, int sIp, int sPort, int dIp, int dPort, boolean syn) {
+              return new TunProxyMux.RouteMatch(10174, proxy);
+            }
+
+            @Override
+            public boolean isProxiedIpv6(
+                int proto, byte[] sIp, int sPort, byte[] dIp, int dPort) {
+              return false;
+            }
+          };
+
+      try (TunProxyMux.Router router =
+          new TunProxyMux.Router(sink, lookup, ALLOW_PROTECT, LOOPBACK_RESOLVER, null)) {
+        int appIp = ip(10, 77, 0, 2);
+        int dnsIp = ip(1, 1, 1, 1);
+        byte[] q = new byte[] {0x11, 0x22, 0x01, 0x00};
+        // Open 24 concurrent long-lived UDP ASSOCIATE sessions (simulating Chrome DNS burst)
+        for (int i = 0; i < 24; i++) {
+          byte[] udp = IpPacket.buildUdpPacket(appIp, dnsIp, 50000 + i, 53, q, 0, q.length);
+          router.onTunPacket(udp, udp.length);
+        }
+        Thread.sleep(150);
+
+        // Now send a TCP SYN — must receive SYN-ACK promptly without executor starvation!
+        byte[] syn =
+            IpPacket.buildTcpPacket(
+                appIp, ip(104, 26, 12, 205), 43210, 443, 700, 0, IpPacket.TCP_SYN, 65535, null, null, 0, 0);
+        router.onTunPacket(syn, syn.length);
+        byte[] synAck = toTun.poll(2, TimeUnit.SECONDS);
+        assertNotNull("TCP SYN must not be starved by active UDP ASSOCIATE receivers", synAck);
+        assertEquals(IpPacket.TCP_SYN | IpPacket.TCP_ACK, IpPacket.tcpFlags(synAck, 20));
+      } finally {
+        running.set(false);
+      }
+    }
   }
 }

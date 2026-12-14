@@ -543,6 +543,7 @@ public final class TunProxyMux {
     private final ConcurrentHashMap<String, Long> socks5UdpFailedUntilMs = new ConcurrentHashMap<>();
 
     private final ThreadPoolExecutor dialExecutor;
+    private final ThreadPoolExecutor udpDialExecutor;
     private final ExecutorService ioExecutor;
     private final ScheduledExecutorService timerExecutor;
     private volatile long lastIcmpMs;
@@ -562,13 +563,24 @@ public final class TunProxyMux {
 
       this.dialExecutor =
           new ThreadPoolExecutor(
-              4,
+              16,
               16,
               30L,
               TimeUnit.SECONDS,
-              new LinkedBlockingQueue<>(64),
+              new LinkedBlockingQueue<>(128),
               daemonFactory("evgenium-proxy-dial"),
               new ThreadPoolExecutor.AbortPolicy());
+      this.dialExecutor.allowCoreThreadTimeOut(true);
+      this.udpDialExecutor =
+          new ThreadPoolExecutor(
+              8,
+              8,
+              30L,
+              TimeUnit.SECONDS,
+              new LinkedBlockingQueue<>(64),
+              daemonFactory("evgenium-proxy-udp-dial"),
+              new ThreadPoolExecutor.AbortPolicy());
+      this.udpDialExecutor.allowCoreThreadTimeOut(true);
       this.ioExecutor = Executors.newCachedThreadPool(daemonFactory("evgenium-proxy-io"));
       this.timerExecutor =
           Executors.newSingleThreadScheduledExecutor(daemonFactory("evgenium-proxy-timer"));
@@ -823,7 +835,7 @@ public final class TunProxyMux {
         if (raced == null) {
           session = created;
           try {
-            dialExecutor.execute(session::openAndRun);
+            udpDialExecutor.execute(session::openAndRun);
           } catch (Throwable rejected) {
             udpSessions.remove(ukey, session);
             session.closeQuietly();
@@ -963,6 +975,7 @@ public final class TunProxyMux {
       closed = true;
       timerExecutor.shutdownNow();
       dialExecutor.shutdownNow();
+      udpDialExecutor.shutdownNow();
       for (TcpSession s : tcpSessions.values()) {
         s.closeSilently();
       }
@@ -1671,7 +1684,7 @@ public final class TunProxyMux {
         }
         try {
           ioExecutor.execute(() -> monitorControlSocket(opened));
-          runUdpReceiver(opened);
+          ioExecutor.execute(() -> runUdpReceiver(opened));
         } catch (Throwable t) {
           udpSessions.remove(key, this);
           closeQuietly();

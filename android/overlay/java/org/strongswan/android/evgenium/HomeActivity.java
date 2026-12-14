@@ -2249,8 +2249,6 @@ public class HomeActivity extends Activity {
     routeView.setText(routeText);
     routeView.setTextSize(11);
     routeView.setTextColor(isProxyAssigned ? ACCENT : MUTED);
-    routeView.setSingleLine(true);
-    routeView.setEllipsize(android.text.TextUtils.TruncateAt.END);
     textCol.addView(routeView);
 
     row.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1));
