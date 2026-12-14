@@ -27,6 +27,14 @@ public class Engine extends Service {
   public static volatile String current = "";
   public static volatile String appliedExclusions = "";
   public static volatile boolean running, verified, diagnosing;
+  static String combinedExclusionsFingerprint(
+      ExclusionPolicy.State exclusions, ProxyPolicy.State proxies) {
+    String exFp =
+        exclusions == null ? ExclusionPolicy.State.defaults().fingerprint() : exclusions.fingerprint();
+    String pxFp =
+        proxies == null ? ProxyPolicy.State.defaults().fingerprint() : proxies.fingerprint();
+    return exFp + "|p=" + pxFp;
+  }
   private static volatile Engine instance;
   public static boolean working() {
     Engine e = instance;
@@ -47,6 +55,10 @@ public class Engine extends Service {
   private long nextHealthAt;
   private android.os.PowerManager.WakeLock labWake;
   private volatile boolean busy;
+  private volatile SortedSet<String> appliedExcludedApps;
+  private volatile String appliedExcludedSubnets;
+  private volatile boolean appliedMuxActive;
+  private volatile boolean pendingApplyExclusions;
   private final RecoveryPolicy recovery = new RecoveryPolicy();
   private final ConnectionGuard connectionGuard = new ConnectionGuard();
   private final StableRoutePolicy stableRoute = new StableRoutePolicy();
@@ -144,6 +156,10 @@ public class Engine extends Service {
           new Intent(this, CharonVpnService.class).setAction(CharonVpnService.DISCONNECT_ACTION));
       current = "";
       appliedExclusions = "";
+      appliedExcludedApps = null;
+      appliedExcludedSubnets = null;
+      appliedMuxActive = false;
+      pendingApplyExclusions = false;
       status = "Отключено";
       VpnWidget.refreshAll(this);
       stopForeground(STOP_FOREGROUND_REMOVE);
@@ -157,9 +173,11 @@ public class Engine extends Service {
         return START_NOT_STICKY;
       }
       if (busy) {
+        pendingApplyExclusions = true;
         set("Новые исключения применятся после завершения текущей операции");
         return START_STICKY;
       }
+      pendingApplyExclusions = false;
       verified = false;
       busy = true;
       cancel = false;
@@ -172,6 +190,36 @@ public class Engine extends Service {
         try {
           beginNetwork();
           set("Применяю исключения…");
+          ExclusionPolicy.State exclusions = ExclusionPolicy.load(this);
+          ProxyPolicy.State proxies = ProxyVault.load(this);
+          List<String> lanSubnets = NetworkAccess.localSubnets(this, operationNetwork);
+          String nextSubnets = exclusions.effectiveExcludedSubnets(lanSubnets);
+          SortedSet<String> nextApps = exclusions.effectiveExcludedApps(getPackageName());
+          boolean muxNeeded = !UidResolver.load(this).isEmpty();
+          String nextFingerprint = combinedExclusionsFingerprint(exclusions, proxies);
+
+          VpnStateService v = vpn;
+          if (v != null
+              && v.getState() == VpnStateService.State.CONNECTED
+              && Objects.equals(nextApps, appliedExcludedApps)
+              && Objects.equals(nextSubnets, appliedExcludedSubnets)
+              && muxNeeded == TunProxyMux.isActive()) {
+            if (muxNeeded) {
+              TunProxyMux.reloadRoutes(this);
+            }
+            if (!connectionGuard.run(mineApply, () -> {
+              if (cancel || instance != this) return;
+              appliedExclusions = nextFingerprint;
+              appliedExcludedApps = nextApps;
+              appliedExcludedSubnets = nextSubnets;
+              appliedMuxActive = muxNeeded;
+              verified = true;
+              set("Подключено: " + label(current));
+            })) throw new InterruptedException();
+            record("exclusions_reloaded", current, new JSONObject().put("mux", muxNeeded), "");
+            return;
+          }
+
           if (activeRoute >= 0) {
             try {
               connectRoute(activeRoute);
@@ -200,6 +248,7 @@ public class Engine extends Service {
           if (!cancel && mineApply == generation) {
             nextHealthAt = SystemClock.elapsedRealtime() + 15000;
             handler.postDelayed(() -> monitorTick(mineApply), 1000);
+            dispatchPendingApplyExclusions(mineApply);
           }
         }
       });
@@ -277,6 +326,7 @@ public class Engine extends Service {
         if (!cancel && mine == generation) {
           nextHealthAt = SystemClock.elapsedRealtime() + 15000;
           handler.postDelayed(() -> monitorTick(mine), 1000);
+          dispatchPendingApplyExclusions(mine);
         }
       }
     });
@@ -384,6 +434,7 @@ public class Engine extends Service {
         if (!cancel && mine == generation) {
           nextHealthAt = SystemClock.elapsedRealtime() + (consecutive > 0 ? 3000 : 15000);
           handler.postDelayed(() -> monitorTick(mine), 1000);
+          dispatchPendingApplyExclusions(mine);
         }
       }
     });
@@ -419,6 +470,9 @@ public class Engine extends Service {
     UUID uuid =
         UUID.nameUUIDFromBytes(("evgenium-android-" + IDS[route]).getBytes(StandardCharsets.UTF_8));
     final String appliedFingerprint;
+    final SortedSet<String> appliedAppsSnapshot;
+    final String appliedSubnetsSnapshot;
+    final boolean appliedMuxSnapshot;
     try {
       VpnProfile p = src.getVpnProfile(uuid.toString());
       boolean exists = p != null;
@@ -440,17 +494,20 @@ public class Engine extends Service {
       p.setEspProposal("chacha20poly1305");
       p.setSplitTunneling(VpnProfile.SPLIT_TUNNELING_BLOCK_IPV6);
       ExclusionPolicy.State exclusions = ExclusionPolicy.load(this);
+      ProxyPolicy.State proxies = ProxyVault.load(this);
       List<String> lanSubnets = NetworkAccess.localSubnets(this, operationNetwork);
-      p.setExcludedSubnets(exclusions.effectiveExcludedSubnets(lanSubnets));
-      SortedSet<String> excludedApps = exclusions.effectiveExcludedApps(getPackageName());
-      if (excludedApps.isEmpty()) {
+      appliedSubnetsSnapshot = exclusions.effectiveExcludedSubnets(lanSubnets);
+      p.setExcludedSubnets(appliedSubnetsSnapshot);
+      appliedAppsSnapshot = exclusions.effectiveExcludedApps(getPackageName());
+      if (appliedAppsSnapshot.isEmpty()) {
         p.setSelectedAppsHandling(VpnProfile.SelectedAppsHandling.SELECTED_APPS_DISABLE);
         p.setSelectedApps((String) null);
       } else {
         p.setSelectedAppsHandling(VpnProfile.SelectedAppsHandling.SELECTED_APPS_EXCLUDE);
-        p.setSelectedApps(excludedApps);
+        p.setSelectedApps(appliedAppsSnapshot);
       }
-      appliedFingerprint = exclusions.fingerprint();
+      appliedFingerprint = combinedExclusionsFingerprint(exclusions, proxies);
+      appliedMuxSnapshot = !UidResolver.load(this).isEmpty();
       p.setDnsServers("1.1.1.1 9.9.9.9");
       if (exists)
         src.updateVpnProfile(p);
@@ -468,6 +525,9 @@ public class Engine extends Service {
       if (cancel || instance != this) return;
       current = IDS[route];
       appliedExclusions = appliedFingerprint;
+      appliedExcludedApps = appliedAppsSnapshot;
+      appliedExcludedSubnets = appliedSubnetsSnapshot;
+      appliedMuxActive = appliedMuxSnapshot;
       getSharedPreferences("evgenium", 0).edit().putString("route", current).apply();
       set("Подключаю: " + LABELS[route]);
       startService(new Intent(this, CharonVpnService.class)
@@ -1000,10 +1060,21 @@ public class Engine extends Service {
         + (e.getMessage() == null ? "unknown"
                                   : e.getMessage().replaceAll("EVN1-[A-Za-z0-9_-]+", "[redacted]"));
   }
+  private void dispatchPendingApplyExclusions(long mine) {
+    if (pendingApplyExclusions && running && !cancel && instance == this && mine == generation) {
+      pendingApplyExclusions = false;
+      handler.post(() -> {
+        if (running && !cancel && instance == this) {
+          startService(new Intent(Engine.this, Engine.class).putExtra("command", "apply-exclusions"));
+        }
+      });
+    }
+  }
   @Override
   public void onDestroy() {
     connectionGuard.cancel();
     stableRoute.reset();
+    pendingApplyExclusions = false;
     if (instance == this) {
       instance = null;
       running = false;
@@ -1011,6 +1082,9 @@ public class Engine extends Service {
       diagnosing = false;
       current = "";
       appliedExclusions = "";
+      appliedExcludedApps = null;
+      appliedExcludedSubnets = null;
+      appliedMuxActive = false;
       status = "Отключено";
       VpnWidget.refreshAll(this);
     }

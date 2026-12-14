@@ -6,7 +6,7 @@ release=os.environ.get('EVG_ANDROID_RELEASE')=='1'
 package='com.evgenium.network' if release else 'com.evgenium.network.lab'
 root=pathlib.Path(__file__).resolve().parent;src=a.source.resolve();app=src/'src/frontends/android/app';main=app/'src/main'
 assert subprocess.check_output(['git','-C',str(src),'rev-parse','HEAD'],text=True).strip()=='5e410617d4c9d06cff5b860a26f51ee91aa73228'
-def original(path):return subprocess.check_output(['git','-C',str(src),'show','HEAD:'+str(path.relative_to(src))],text=True)
+def original(path):return subprocess.check_output(['git','-C',str(src),'show','HEAD:'+path.relative_to(src).as_posix()],text=True)
 for path in (root/'overlay').rglob('*'):
  if path.is_file():target=main/path.relative_to(root/'overlay');target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(path,target)
 for path in (root/'tests').rglob('*.java'):
@@ -47,7 +47,7 @@ s=s.replace('SettingsWriter writer = new SettingsWriter();','''if ("127.0.0.1".e
                                 catch (Exception e) { Log.e("Evgenium","carrier_start_"+e.getClass().getSimpleName());setError(ErrorState.GENERIC_ERROR);continue; }
                             }
                             SettingsWriter writer = new SettingsWriter();''')
-s=s.replace('deinitializeCharon();','deinitializeCharon();\n                if (evgeniumCarrier != null) { evgeniumCarrier.close(); evgeniumCarrier = null; }',1)
+s=s.replace('deinitializeCharon();','deinitializeCharon();\n                org.strongswan.android.evgenium.TunProxyMux.closeCurrent();\n                if (evgeniumCarrier != null) { evgeniumCarrier.close(); evgeniumCarrier = null; }',1)
 s=s.replace('ArrayList<byte[]> certs = new ArrayList<byte[]>();','''if (org.strongswan.android.evgenium.Credentials.ALIAS.equals(mCurrentCertificateAlias)) {
             try { return new byte[][]{org.strongswan.android.evgenium.Credentials.ca(this).getEncoded()}; }
             catch(Exception e) { return null; }
@@ -66,7 +66,7 @@ s=s.replace('mSelectedApps.add(getPackageName());', 'if (!org.strongswan.android
 # System always-on starts the same orchestrator as the UI.
 s=s.replace('private org.strongswan.android.evgenium.TunnelCarrier evgeniumCarrier;', 'private org.strongswan.android.evgenium.TunnelCarrier evgeniumCarrier;\n    public static volatile CharonVpnService evgeniumInstance;')
 s=s.replace('mLogFile = getFilesDir()', 'evgeniumInstance = this;\n        mLogFile = getFilesDir()',1)
-s=s.replace('mTerminate = true;', 'if (evgeniumInstance == this) evgeniumInstance = null;\n        mTerminate = true;',1)
+s=s.replace('mTerminate = true;', 'if (evgeniumInstance == this) evgeniumInstance = null;\n        org.strongswan.android.evgenium.TunProxyMux.closeCurrent();\n        mTerminate = true;',1)
 s=s.replace('VpnProfile profile = null;', '''if (VPN_SERVICE_ACTION.equals(intent.getAction())) {
                 startForeground(VPN_STATE_NOTIFICATION_ID,
                     new NotificationCompat.Builder(this, NOTIFICATION_CHANNEL)
@@ -90,6 +90,9 @@ s=s.replace('setNextProfile(null);\n\t}\n\n\t@Override\n\tpublic void onDestroy(
     public void onDestroy()''',1)
 s=s.replace('new Intent(getApplicationContext(), MainActivity.class)', 'new Intent(getApplicationContext(), org.strongswan.android.evgenium.HomeActivity.class)')
 s=s.replace('new Intent(getApplicationContext(), VpnProfileControlActivity.class)', 'new Intent(getApplicationContext(), org.strongswan.android.evgenium.HomeActivity.class)')
+s=s.replace('return fd != null ? fd.detachFd() : -1;', 'return fd != null ? org.strongswan.android.evgenium.TunProxyMux.attach(CharonVpnService.this, fd) : -1;', 1)
+assert 'org.strongswan.android.evgenium.TunProxyMux.attach(CharonVpnService.this, fd)' in s
+assert s.count('org.strongswan.android.evgenium.TunProxyMux.closeCurrent();') == 2
 f.write_text(s)
 # Engine owns ordered route retries for Evgenium profiles.
 f=main/'java/org/strongswan/android/logic/VpnStateService.java';s2=original(f)
@@ -112,7 +115,7 @@ s2=s2.replace('public native void executeJob(String id);', """private void sched
     }
     public native void executeJob(String id);""")
 f.write_text(s2)
-(src/'src/frontends/android/local.properties').write_text('sdk.dir='+str(a.sdk.resolve())+'\n')
+(src/'src/frontends/android/local.properties').write_text('sdk.dir='+a.sdk.resolve().as_posix()+'\n')
 # Release tarball supplies generated parser/version files absent from Git.
 generated=src.parent/'strongswan-6.0.3'
 for name in ('Android.common.mk','src/libstrongswan/crypto/proposal/proposal_keywords_static.c','src/libstrongswan/crypto/proposal/proposal_keywords_static.h','src/libstrongswan/asn1/oid.c','src/libstrongswan/asn1/oid.h','src/libstrongswan/settings/settings_parser.c','src/libstrongswan/settings/settings_parser.h','src/libstrongswan/settings/settings_lexer.c','src/libstrongswan/settings/settings_lexer.h'):

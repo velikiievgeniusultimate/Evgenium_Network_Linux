@@ -548,7 +548,7 @@ public interface InputFilter {
     "android/text/InputType.java": """\
 package android.text;
 public class InputType {
-  public static final int TYPE_CLASS_TEXT = 1, TYPE_TEXT_FLAG_NO_SUGGESTIONS = 524288, TYPE_TEXT_VARIATION_VISIBLE_PASSWORD = 144;
+  public static final int TYPE_CLASS_TEXT = 1, TYPE_CLASS_NUMBER = 2, TYPE_TEXT_FLAG_NO_SUGGESTIONS = 524288, TYPE_TEXT_VARIATION_PASSWORD = 128, TYPE_TEXT_VARIATION_VISIBLE_PASSWORD = 144;
 }
 """,
     "android/text/TextUtils.java": """\
@@ -886,13 +886,19 @@ final class ConnectionCandidates {
 }
 final class ExclusionPolicy {
   static final String BASE_NET_LAN = "lan";
+  static final String ROUTE_DIRECT = "direct", ROUTE_MAIN_VPN = "main_vpn", ROUTE_PROXY_PREFIX = "proxy:";
   static final List<BaseRule> BASE_APPLICATIONS = Collections.emptyList();
   static final List<BaseRule> BASE_NETWORKS = Collections.emptyList();
   static final class BaseRule { public String key, label, detail; }
   static final class State {
     public Set<String> applications = new LinkedHashSet<>();
     public Set<String> networks = new LinkedHashSet<>();
+    static State defaults() { return new State(); }
     String fingerprint() { return ""; }
+    String routeForApplication(String p) { return ROUTE_DIRECT; }
+    State setApplicationRoute(String p, String r) { return this; }
+    State clearProxyReferences(String id) { return this; }
+    Map<String, String> proxyAssignedApps() { return Collections.emptyMap(); }
     State removeApplication(String p) { return this; }
     State addApplication(String p, String s) { return this; }
     State addNetwork(String n) { return this; }
@@ -903,6 +909,44 @@ final class ExclusionPolicy {
   static State load(Context c) { return new State(); }
   static void save(Context c, State s) {}
   static String shortSummary(State s) { return ""; }
+}
+final class ProxyPolicy {
+  static final int MAX_NAME_CP = 64, MAX_HOST_LEN = 255, MAX_CRED_UTF8_BYTES = 255;
+  static final String PROTOCOL_SOCKS5 = "socks5", PROTOCOL_HTTP_HTTPS = "http_https";
+  static final class ProxyEntry {
+    public String id = "", name = "", protocol = PROTOCOL_SOCKS5, host = "", username = "", password = "";
+    public boolean useTls;
+    public int port = 8000;
+    ProxyEntry(String id, String name, String protocol, boolean useTls, String host, int port, String username, String password) {
+      this.id = id; this.name = name; this.protocol = protocol; this.useTls = useTls;
+      this.host = host; this.port = port; this.username = username; this.password = password;
+    }
+    static ProxyEntry create(String name, String protocol, boolean useTls, String host, int port, String username, String password) {
+      return new ProxyEntry("id", name, protocol, useTls, host, port, username, password);
+    }
+    boolean hasCredentials() { return false; }
+    String protocolLabel() { return "SOCKS5"; }
+  }
+  static final class State {
+    public List<ProxyEntry> proxies = Collections.emptyList();
+    static State defaults() { return new State(); }
+    ProxyEntry findById(String id) { return null; }
+    State upsert(ProxyEntry entry) { return this; }
+    State removeById(String id) { return this; }
+    String fingerprint() { return ""; }
+  }
+  static String normalizeName(String s) { return s; }
+  static String normalizeProtocol(String s) { return s; }
+  static String normalizeHost(String s) { return s; }
+  static int normalizePort(int p) { return p; }
+  static String normalizeUsername(String s) { return s; }
+  static String normalizePassword(String s) { return s; }
+}
+final class ProxyVault {
+  static ProxyPolicy.State cached(Context c) { return ProxyPolicy.State.defaults(); }
+  static ProxyPolicy.State load(Context c) { return ProxyPolicy.State.defaults(); }
+  static void save(Context c, ProxyPolicy.State s) {}
+  static String shortSummary(ProxyPolicy.State s) { return ""; }
 }
 final class AppUpdates {
   static final AtomicBoolean busy = new AtomicBoolean(false);

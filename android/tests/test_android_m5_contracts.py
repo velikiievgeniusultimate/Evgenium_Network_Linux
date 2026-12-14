@@ -38,6 +38,21 @@ public final class Assert {
       throw new AssertionError("expected=" + expected + " actual=" + actual);
     }
   }
+  public static void assertNotEquals(Object unexpected, Object actual) {
+    if (Objects.equals(unexpected, actual)) {
+      throw new AssertionError("expected not equal to " + unexpected);
+    }
+  }
+  public static void assertNull(Object actual) {
+    if (actual != null) {
+      throw new AssertionError("expected null, got " + actual);
+    }
+  }
+  public static void assertNotNull(Object actual) {
+    if (actual == null) {
+      throw new AssertionError("expected non-null");
+    }
+  }
   public static void assertTrue(boolean cond) {
     if (!cond) throw new AssertionError("expected true");
   }
@@ -495,3 +510,155 @@ public final class NetworkAccessDriver {
             )
             self.assertEqual(cp_r.returncode, 0, f"java failed:\n{cp_r.stdout}\n{cp_r.stderr}")
             self.assertIn("NETWORK_ACCESS_OK", cp_r.stdout)
+
+    def test_per_app_proxy_ui_and_policy_contracts(self) -> None:
+        home = (OVERLAY_JAVA / "HomeActivity.java").read_text(encoding="utf-8")
+        for required in (
+            '"Настройки прокси."',
+            '"EXTRA"',
+            '"Через основной ВПН."',
+            '"Напрямую (в обход VPN)"',
+            '"Что бы добавить новый прокси зайдите в настройки"',
+            '"+ Добавить прокси"',
+            '"Шифровать соединение с прокси (TLS)"',
+            '"Прокси используется в приложениях ("',
+            "proxiesSettings(",
+            "showProxyDialog(",
+            "confirmDeleteProxy(",
+            "showAppRouteDialog(",
+            "combinedExclusionsFingerprint(",
+            "ProxyVault.cached(",
+            "ProxyVault.load(",
+            "ProxyVault.save(",
+            "ProxyPolicy.",
+            "IMPORTANT_FOR_AUTOFILL_NO",
+            "setSaveEnabled(false)",
+            '"proxies".equals(page)',
+            '"proxies".equals(state.getString("page"))',
+        ):
+            self.assertIn(required, home, f"HomeActivity.java missing {required}")
+        self.assertNotIn("Evgenium Network", home)
+        self.assertNotIn("Evgenium VPN", home)
+
+        proxy_policy_src = (OVERLAY_JAVA / "ProxyPolicy.java").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"\bimport\s+android\.", proxy_policy_src))
+
+        excl_src = (OVERLAY_JAVA / "ExclusionPolicy.java").read_text(encoding="utf-8")
+        self.assertNotIn("org.json", excl_src)
+        self.assertNotIn("ProxyPolicy", excl_src)
+        self.assertNotIn("ProxyVault", excl_src)
+        for forbidden_import in ("android.widget", "android.app", "android.security"):
+            self.assertNotIn(forbidden_import, excl_src)
+
+        for report_file in ("DiagnosticReports.java", "LiveSupport.java"):
+            src = (OVERLAY_JAVA / report_file).read_text(encoding="utf-8")
+            self.assertNotIn("ProxyVault", src)
+            self.assertNotIn("ProxyPolicy", src)
+            self.assertNotIn("proxies.json", src)
+
+        # Compile and run ProxyPolicyTest and ExclusionPolicyTest in JVM
+        from android.tests.test_android_billing import ANDROID_STUBS
+
+        with tempfile.TemporaryDirectory(prefix="evg_proxy_policy_javac_") as tmp:
+            tmp_path = Path(tmp)
+            src_root = tmp_path / "src"
+            junit_dir = src_root / "org/junit"
+            junit_dir.mkdir(parents=True)
+            (junit_dir / "Test.java").write_text(JUNIT_TEST_SHIM, encoding="utf-8")
+            (junit_dir / "Assert.java").write_text(JUNIT_ASSERT_SHIM, encoding="utf-8")
+
+            java_files = [
+                str(junit_dir / "Test.java"),
+                str(junit_dir / "Assert.java"),
+            ]
+            for rel in (
+                "android/content/Context.java",
+                "android/content/Intent.java",
+                "android/content/SharedPreferences.java",
+                "android/content/pm/ApplicationInfo.java",
+                "android/content/pm/PackageInfo.java",
+                "android/content/pm/PackageManager.java",
+                "android/content/pm/ActivityInfo.java",
+                "android/content/pm/ResolveInfo.java",
+                "android/content/res/AssetManager.java",
+                "android/content/res/Configuration.java",
+                "android/content/res/Resources.java",
+                "android/graphics/drawable/Drawable.java",
+                "android/net/Uri.java",
+                "android/util/AtomicFile.java",
+                "android/util/DisplayMetrics.java",
+            ):
+                p = src_root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(ANDROID_STUBS[rel], encoding="utf-8")
+                java_files.append(str(p))
+
+            creds_stub = src_root / "org/strongswan/android/evgenium/Credentials.java"
+            creds_stub.parent.mkdir(parents=True, exist_ok=True)
+            creds_stub.write_text(
+                "package org.strongswan.android.evgenium;\nimport java.io.*;\npublic final class Credentials {\n  public static byte[] read(InputStream in, int max) throws IOException { return in.readAllBytes(); }\n}\n",
+                encoding="utf-8",
+            )
+            java_files.append(str(creds_stub))
+
+            runner = src_root / "org/strongswan/android/evgenium/ProxyAndExclusionRunner.java"
+            runner.write_text(
+                """\
+package org.strongswan.android.evgenium;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import org.junit.Test;
+public final class ProxyAndExclusionRunner {
+  public static void main(String[] args) throws Exception {
+    int count = 0;
+    for (Class<?> cls : new Class<?>[] {ProxyPolicyTest.class, ExclusionPolicyTest.class}) {
+      Object inst = cls.getDeclaredConstructor().newInstance();
+      for (Method m : cls.getDeclaredMethods()) {
+        if (m.isAnnotationPresent(Test.class)) {
+          try {
+            m.invoke(inst);
+            count++;
+          } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof AssertionError) throw (AssertionError) cause;
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new RuntimeException(cause);
+          }
+        }
+      }
+    }
+    if (count < 8) {
+      throw new AssertionError("Expected >= 8 @Test methods, ran " + count);
+    }
+    System.out.println("RAN_PROXY_EXCLUSION_TESTS=" + count);
+  }
+}
+""",
+                encoding="utf-8",
+            )
+            java_files.extend([
+                str(runner),
+                str(OVERLAY_JAVA / "UpdatePolicy.java"),
+                str(OVERLAY_JAVA / "ProxyPolicy.java"),
+                str(OVERLAY_JAVA / "ExclusionPolicy.java"),
+                str(ANDROID_ROOT / "tests/org/strongswan/android/evgenium/ProxyPolicyTest.java"),
+                str(ANDROID_ROOT / "tests/org/strongswan/android/evgenium/ExclusionPolicyTest.java"),
+            ])
+
+            classes = tmp_path / "classes"
+            classes.mkdir()
+            cp_c = subprocess.run(
+                ["javac", "-encoding", "UTF-8", "-d", str(classes), *java_files],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(cp_c.returncode, 0, f"javac failed:\n{cp_c.stderr}")
+            cp_r = subprocess.run(
+                ["java", "-cp", str(classes), "org.strongswan.android.evgenium.ProxyAndExclusionRunner"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(cp_r.returncode, 0, f"java failed:\n{cp_r.stdout}\n{cp_r.stderr}")
+            self.assertIn("RAN_PROXY_EXCLUSION_TESTS=", cp_r.stdout)

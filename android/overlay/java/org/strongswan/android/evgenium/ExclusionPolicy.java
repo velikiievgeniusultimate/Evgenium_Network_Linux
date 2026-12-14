@@ -10,11 +10,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -28,6 +31,10 @@ import java.util.regex.Pattern;
 public final class ExclusionPolicy {
   public static final int MAX_CUSTOM_ENTRIES = 256;
   public static final String FILE_NAME = "exclusions.json";
+
+  public static final String ROUTE_DIRECT = "direct";
+  public static final String ROUTE_MAIN_VPN = "main_vpn";
+  public static final String ROUTE_PROXY_PREFIX = "proxy:";
 
   public static final String BASE_APP_CAPTIVE_PORTAL = "applications:captive_portal";
   public static final String BASE_NET_LAN = "networks:lan";
@@ -141,19 +148,104 @@ public final class ExclusionPolicy {
     public final List<String> applications;
     public final List<String> networks;
     public final Set<String> disabledBase;
+    public final Map<String, String> appRoutes;
 
     public State(List<String> applications, List<String> networks, Set<String> disabledBase) {
+      this(applications, networks, disabledBase, Collections.emptyMap());
+    }
+
+    public State(
+        List<String> applications,
+        List<String> networks,
+        Set<String> disabledBase,
+        Map<String, String> appRoutes) {
       this.applications = Collections.unmodifiableList(new ArrayList<>(applications));
       this.networks = Collections.unmodifiableList(new ArrayList<>(networks));
       this.disabledBase = Collections.unmodifiableSet(new TreeSet<>(disabledBase));
+      Set<String> appSet = new LinkedHashSet<>(this.applications);
+      Map<String, String> normalizedRoutes = new LinkedHashMap<>();
+      if (appRoutes != null) {
+        for (Map.Entry<String, String> entry : appRoutes.entrySet()) {
+          String pkg = entry.getKey();
+          String route = entry.getValue();
+          if (pkg != null
+              && appSet.contains(pkg)
+              && isValidRoute(route)
+              && !ROUTE_DIRECT.equals(route)) {
+            normalizedRoutes.put(pkg, route);
+          }
+        }
+      }
+      this.appRoutes = Collections.unmodifiableMap(normalizedRoutes);
     }
 
     public static State defaults() {
-      return new State(Collections.emptyList(), Collections.emptyList(), Collections.emptySet());
+      return new State(
+          Collections.emptyList(),
+          Collections.emptyList(),
+          Collections.emptySet(),
+          Collections.emptyMap());
     }
 
     public boolean isBaseEnabled(String key) {
       return !disabledBase.contains(key);
+    }
+
+    public String routeForApplication(String pkg) {
+      if (pkg == null || !applications.contains(pkg)) {
+        return ROUTE_MAIN_VPN;
+      }
+      String route = appRoutes.get(pkg);
+      return route != null ? route : ROUTE_DIRECT;
+    }
+
+    public State setApplicationRoute(String pkg, String route) {
+      if (!isValidRoute(route)) {
+        throw new IllegalArgumentException("Некорректный маршрут для приложения.");
+      }
+      String normalizedPkg = normalizeApplication(pkg, null);
+      LinkedHashSet<String> nextApps = new LinkedHashSet<>(applications);
+      if (!nextApps.contains(normalizedPkg)) {
+        if (nextApps.size() >= MAX_CUSTOM_ENTRIES) {
+          throw new IllegalArgumentException(
+              "Достигнут предел количества исключений приложений (" + MAX_CUSTOM_ENTRIES + ").");
+        }
+        nextApps.add(normalizedPkg);
+      }
+      Map<String, String> nextRoutes = new LinkedHashMap<>(appRoutes);
+      if (ROUTE_DIRECT.equals(route)) {
+        nextRoutes.remove(normalizedPkg);
+      } else {
+        nextRoutes.put(normalizedPkg, route);
+      }
+      return new State(new ArrayList<>(nextApps), networks, disabledBase, nextRoutes);
+    }
+
+    public State clearProxyReferences(String proxyId) {
+      if (proxyId == null || proxyId.isEmpty()) {
+        return this;
+      }
+      String target = ROUTE_PROXY_PREFIX + proxyId;
+      Map<String, String> nextRoutes = new LinkedHashMap<>(appRoutes);
+      boolean changed = false;
+      for (Map.Entry<String, String> entry : nextRoutes.entrySet()) {
+        if (target.equals(entry.getValue())) {
+          entry.setValue(ROUTE_MAIN_VPN);
+          changed = true;
+        }
+      }
+      return changed ? new State(applications, networks, disabledBase, nextRoutes) : this;
+    }
+
+    public Map<String, String> proxyAssignedApps() {
+      Map<String, String> out = new LinkedHashMap<>();
+      for (String pkg : applications) {
+        String route = routeForApplication(pkg);
+        if (route.startsWith(ROUTE_PROXY_PREFIX)) {
+          out.put(pkg, route.substring(ROUTE_PROXY_PREFIX.length()));
+        }
+      }
+      return Collections.unmodifiableMap(out);
     }
 
     public State addApplication(String raw, String selfPackage) {
@@ -163,7 +255,7 @@ public final class ExclusionPolicy {
         throw new IllegalArgumentException("Достигнут предел количества исключений приложений (" + MAX_CUSTOM_ENTRIES + ").");
       }
       next.add(pkg);
-      return new State(new ArrayList<>(next), networks, disabledBase);
+      return new State(new ArrayList<>(next), networks, disabledBase, appRoutes);
     }
 
     public State removeApplication(String pkg) {
@@ -171,7 +263,9 @@ public final class ExclusionPolicy {
       for (String item : applications) {
         if (!item.equals(pkg)) next.add(item);
       }
-      return new State(next, networks, disabledBase);
+      Map<String, String> nextRoutes = new LinkedHashMap<>(appRoutes);
+      nextRoutes.remove(pkg);
+      return new State(next, networks, disabledBase, nextRoutes);
     }
 
     public State addNetwork(String raw) {
@@ -181,7 +275,7 @@ public final class ExclusionPolicy {
         throw new IllegalArgumentException("Достигнут предел количества исключений IP/подсетей (" + MAX_CUSTOM_ENTRIES + ").");
       }
       next.add(cidr);
-      return new State(applications, new ArrayList<>(next), disabledBase);
+      return new State(applications, new ArrayList<>(next), disabledBase, appRoutes);
     }
 
     public State removeNetwork(String cidr) {
@@ -189,7 +283,7 @@ public final class ExclusionPolicy {
       for (String item : networks) {
         if (!item.equals(cidr)) next.add(item);
       }
-      return new State(applications, next, disabledBase);
+      return new State(applications, next, disabledBase, appRoutes);
     }
 
     public State setBaseEnabled(String key, boolean enabled) {
@@ -199,13 +293,15 @@ public final class ExclusionPolicy {
       TreeSet<String> next = new TreeSet<>(disabledBase);
       if (enabled) next.remove(key);
       else next.add(key);
-      return new State(applications, networks, next);
+      return new State(applications, networks, next, appRoutes);
     }
 
     public SortedSet<String> effectiveExcludedApps(String selfPackage) {
       TreeSet<String> out = new TreeSet<>();
       for (String pkg : applications) {
-        if (isAllowedApp(pkg, selfPackage)) out.add(pkg);
+        if (isAllowedApp(pkg, selfPackage) && ROUTE_DIRECT.equals(routeForApplication(pkg))) {
+          out.add(pkg);
+        }
       }
       for (BaseRule rule : BASE_APPLICATIONS) {
         if (isBaseEnabled(rule.key)) {
@@ -266,7 +362,8 @@ public final class ExclusionPolicy {
       Collections.sort(sortedNets);
       List<String> sortedDisabled = new ArrayList<>(disabledBase);
       Collections.sort(sortedDisabled);
-      return "a=" + sortedApps + ";n=" + sortedNets + ";d=" + sortedDisabled;
+      TreeMap<String, String> sortedRoutes = new TreeMap<>(appRoutes);
+      return "a=" + sortedApps + ";n=" + sortedNets + ";d=" + sortedDisabled + ";r=" + sortedRoutes;
     }
 
     public String toJsonString() {
@@ -281,9 +378,56 @@ public final class ExclusionPolicy {
       sb.append(",\n");
       sb.append("  \"disabled_base\": ");
       appendJsonStringArray(sb, new ArrayList<>(disabledBase));
+      if (!appRoutes.isEmpty()) {
+        sb.append(",\n");
+        sb.append("  \"app_routes\": ");
+        appendJsonStringMap(sb, new TreeMap<>(appRoutes));
+      }
       sb.append("\n}\n");
       return sb.toString();
     }
+  }
+
+  public static boolean isValidRoute(String route) {
+    if (ROUTE_DIRECT.equals(route) || ROUTE_MAIN_VPN.equals(route)) {
+      return true;
+    }
+    if (route == null || !route.startsWith(ROUTE_PROXY_PREFIX)) {
+      return false;
+    }
+    String proxyId = route.substring(ROUTE_PROXY_PREFIX.length());
+    if (proxyId.isEmpty() || proxyId.length() > 64) {
+      return false;
+    }
+    for (int i = 0; i < proxyId.length(); i++) {
+      char ch = proxyId.charAt(i);
+      if (Character.isWhitespace(ch) || Character.isISOControl(ch) || ch == '"' || ch == '\\') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static void appendJsonQuoted(StringBuilder sb, String s) {
+    sb.append('"');
+    for (int j = 0; j < s.length(); j++) {
+      char ch = s.charAt(j);
+      if (ch == '\\' || ch == '"') sb.append('\\');
+      sb.append(ch);
+    }
+    sb.append('"');
+  }
+
+  private static void appendJsonStringMap(StringBuilder sb, Map<String, String> map) {
+    sb.append('{');
+    int idx = 0;
+    for (Map.Entry<String, String> entry : map.entrySet()) {
+      if (idx++ > 0) sb.append(", ");
+      appendJsonQuoted(sb, entry.getKey());
+      sb.append(": ");
+      appendJsonQuoted(sb, entry.getValue());
+    }
+    sb.append('}');
   }
 
   private static void appendJsonStringArray(StringBuilder sb, List<String> items) {
@@ -311,6 +455,43 @@ public final class ExclusionPolicy {
     Matcher item = Pattern.compile("\"((?:\\\\.|[^\"\\\\])*)\"").matcher(body);
     while (item.find()) {
       result.add(item.group(1).replace("\\\"", "\"").replace("\\\\", "\\"));
+    }
+    return result;
+  }
+
+  private static Map<String, String> extractJsonStringMap(String json, String key) {
+    Map<String, String> result = new LinkedHashMap<>();
+    Pattern p = Pattern.compile("\"" + Pattern.quote(key) + "\"\\s*:\\s*\\{");
+    Matcher m = p.matcher(json);
+    if (!m.find()) return result;
+    int start = m.end();
+    boolean inString = false;
+    boolean escaped = false;
+    int end = -1;
+    for (int i = start; i < json.length(); i++) {
+      char ch = json.charAt(i);
+      if (escaped) {
+        escaped = false;
+      } else if (inString) {
+        if (ch == '\\') escaped = true;
+        else if (ch == '"') inString = false;
+      } else {
+        if (ch == '"') inString = true;
+        else if (ch == '}') {
+          end = i;
+          break;
+        }
+      }
+    }
+    if (end < 0) return result;
+    String body = json.substring(start, end);
+    Matcher pair = Pattern.compile(
+            "\"((?:\\\\.|[^\"\\\\])*)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+        .matcher(body);
+    while (pair.find()) {
+      String k = pair.group(1).replace("\\\"", "\"").replace("\\\\", "\\");
+      String v = pair.group(2).replace("\\\"", "\"").replace("\\\\", "\\");
+      result.put(k, v);
     }
     return result;
   }
@@ -484,7 +665,18 @@ public final class ExclusionPolicy {
       for (String key : extractJsonStringArray(json, "disabled_base")) {
         if (VALID_BASE_KEYS.contains(key)) disabled.add(key);
       }
-      return new State(new ArrayList<>(apps), new ArrayList<>(nets), disabled);
+      Map<String, String> routes = new LinkedHashMap<>();
+      for (Map.Entry<String, String> entry : extractJsonStringMap(json, "app_routes").entrySet()) {
+        try {
+          String pkg = normalizeApplication(entry.getKey(), selfPackage);
+          String route = entry.getValue();
+          if (apps.contains(pkg) && isValidRoute(route) && !ROUTE_DIRECT.equals(route)) {
+            routes.put(pkg, route);
+          }
+        } catch (IllegalArgumentException ignored) {
+        }
+      }
+      return new State(new ArrayList<>(apps), new ArrayList<>(nets), disabled, routes);
     } catch (Exception ignored) {
       return State.defaults();
     }

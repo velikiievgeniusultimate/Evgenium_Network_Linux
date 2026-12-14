@@ -26,11 +26,11 @@ public class HomeActivity extends Activity {
   private static final int BG = 0xff141217, CARD = 0xff211c24, INK = 0xfffff1e9, MUTED = 0xffbaa8af,
                            ACCENT = 0xffff586d, ACCENT_INK = 0xff180d13, DANGER_BG = 0xff3a202d,
                            DANGER_INK = 0xffffad9e;
-  private TextView status, deviceName, diagnosticStatus, protectionStatus, exclusionsSummaryView;
+  private TextView status, deviceName, diagnosticStatus, protectionStatus, exclusionsSummaryView, proxiesSummaryView;
   private TextView billingBannerTitle, billingBannerBody, billingSummaryView, billingDatesView;
   private LinearLayout billingBanner, billingCard;
   private Button billingRefreshBtn;
-  private AlertDialog billingDialog;
+  private AlertDialog billingDialog, proxyDialog, routeDialog;
   private final ExecutorService billingExecutor = Executors.newSingleThreadExecutor(r -> {
     Thread t = new Thread(r, "evgenium-billing");
     t.setDaemon(true);
@@ -274,6 +274,9 @@ public class HomeActivity extends Activity {
       if (exclusionsSummaryView != null) {
         textIfChanged(exclusionsSummaryView, ExclusionPolicy.shortSummary(ExclusionPolicy.load(HomeActivity.this)));
       }
+      if (proxiesSummaryView != null) {
+        textIfChanged(proxiesSummaryView, ProxyVault.shortSummary(ProxyVault.cached(HomeActivity.this)));
+      }
       if (applyExclusionsButton != null) {
         boolean dirty = exclusionsDirty(ExclusionPolicy.load(HomeActivity.this));
         applyExclusionsButton.setVisibility(dirty ? View.VISIBLE : View.GONE);
@@ -312,6 +315,7 @@ public class HomeActivity extends Activity {
     updateAction = null;
     token = null;
     exclusionsSummaryView = null;
+    proxiesSummaryView = null;
     applyExclusionsButton = null;
     appPickerContainer = null;
     billingBanner = null;
@@ -420,6 +424,8 @@ public class HomeActivity extends Activity {
       settings();
     else if (state != null && "exclusions".equals(state.getString("page")))
       exclusions(exclusionsReturnPage);
+    else if (state != null && "proxies".equals(state.getString("page")))
+      proxiesSettings();
     if (!getPreferences(0).getBoolean("notifications-asked", false) && Build.VERSION.SDK_INT >= 33
         && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
             != getPackageManager().PERMISSION_GRANTED)
@@ -982,6 +988,9 @@ public class HomeActivity extends Activity {
     button(c, "Приложения и IP в обход VPN", () -> exclusions("settings"));
     exclusionsSummaryView = title(c, ExclusionPolicy.shortSummary(ExclusionPolicy.load(this)), 13);
     exclusionsSummaryView.setTextColor(MUTED);
+    button(c, "Настройки прокси.", this::proxiesSettings);
+    proxiesSummaryView = title(c, ProxyVault.shortSummary(ProxyVault.cached(this)), 13);
+    proxiesSummaryView.setTextColor(MUTED);
     button(c, "Добавить виджет на рабочий стол", () -> {
       if (VpnWidget.requestPin(this)) {
         toast("Подтвердите добавление виджета на рабочем столе");
@@ -1266,14 +1275,24 @@ public class HomeActivity extends Activity {
       applyExclusionsNow(true);
       if ("settings".equals(exclusionsReturnPage)) settings();
       else home();
+    } else if ("proxies".equals(page)) {
+      applyExclusionsNow(true);
+      settings();
     } else if (!"home".equals(page)) home();
     else finish(); // leaving the screen does not stop the VPN service
+  }
+
+  private String combinedExclusionsFingerprint(ExclusionPolicy.State policy) {
+    ExclusionPolicy.State excl = policy == null ? ExclusionPolicy.State.defaults() : policy;
+    ProxyPolicy.State proxies = ProxyVault.cached(this);
+    String pxFp = proxies == null ? ProxyPolicy.State.defaults().fingerprint() : proxies.fingerprint();
+    return excl.fingerprint() + "|p=" + pxFp;
   }
 
   private boolean exclusionsDirty(ExclusionPolicy.State policy) {
     return Engine.running
         && !Engine.appliedExclusions.isEmpty()
-        && !Engine.appliedExclusions.equals(policy.fingerprint());
+        && !Engine.appliedExclusions.equals(combinedExclusionsFingerprint(policy));
   }
 
   private void applyExclusionsNow(boolean silentIfClean) {
@@ -1416,6 +1435,7 @@ public class HomeActivity extends Activity {
       empty.setTextColor(MUTED);
     } else {
       PackageManager pm = getPackageManager();
+      ProxyPolicy.State proxyState = ProxyVault.load(this);
       for (String pkg : policy.applications) {
         String appLabel = pkg;
         Drawable icon = null;
@@ -1426,7 +1446,8 @@ public class HomeActivity extends Activity {
           icon = pm.getApplicationIcon(ai);
         } catch (Exception ignored) {
         }
-        addExcludedAppRow(c, appLabel, pkg, icon, () ->
+        String routeValue = policy.routeForApplication(pkg);
+        addExcludedAppRow(c, appLabel, pkg, icon, routeValue, proxyState, () ->
             saveExclusions(ExclusionPolicy.load(this).removeApplication(pkg), true));
       }
     }
@@ -1635,8 +1656,552 @@ public class HomeActivity extends Activity {
     note.setTextColor(MUTED);
   }
 
+  private void proxiesSettings() {
+    page = "proxies";
+    LinearLayout c = content("Настройки прокси.");
+
+    TextView intro = title(c,
+        "Добавляйте именованные прокси (SOCKS5 или HTTP/HTTPS) и назначайте их отдельным "
+            + "приложениям через кнопку EXTRA в исключениях.",
+        13);
+    intro.setTextColor(MUTED);
+
+    applyExclusionsButton = new Button(this);
+    applyExclusionsButton.setText("Применить изменения к VPN");
+    applyExclusionsButton.setTextSize(15);
+    applyExclusionsButton.setAllCaps(false);
+    applyExclusionsButton.setTypeface(Typeface.create("sans-serif-medium", 0));
+    applyExclusionsButton.setTextColor(ACCENT_INK);
+    applyExclusionsButton.setBackground(shape(ACCENT, 12));
+    applyExclusionsButton.setMinHeight(dp(50));
+    applyExclusionsButton.setPadding(dp(16), dp(10), dp(16), dp(10));
+    LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(-1, -2);
+    applyLp.topMargin = dp(8);
+    c.addView(applyExclusionsButton, applyLp);
+    applyExclusionsButton.setOnClickListener(v -> {
+      applyExclusionsNow(false);
+      proxiesSettings();
+    });
+    updateApplyExclusionsBanner(ExclusionPolicy.load(this));
+
+    Button addProxyBtn = new Button(this);
+    addProxyBtn.setText("+ Добавить прокси");
+    addProxyBtn.setTextSize(15);
+    addProxyBtn.setAllCaps(false);
+    addProxyBtn.setTypeface(Typeface.create("sans-serif-medium", 0));
+    addProxyBtn.setTextColor(ACCENT_INK);
+    addProxyBtn.setBackground(shape(ACCENT, 12));
+    addProxyBtn.setMinHeight(dp(50));
+    addProxyBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
+    LinearLayout.LayoutParams addProxyLp = new LinearLayout.LayoutParams(-1, -2);
+    addProxyLp.topMargin = dp(10);
+    c.addView(addProxyBtn, addProxyLp);
+    addProxyBtn.setOnClickListener(v -> showProxyDialog(null));
+
+    title(c, "СОХРАНЁННЫЕ ПРОКСИ", 12).setTextColor(MUTED);
+    ProxyPolicy.State proxyState = ProxyVault.load(this);
+    if (proxyState.proxies.isEmpty()) {
+      TextView empty = title(c, "Сохранённых прокси пока нет", 14);
+      empty.setTextColor(MUTED);
+      return;
+    }
+
+    for (ProxyPolicy.ProxyEntry entry : proxyState.proxies) {
+      LinearLayout card = column();
+      card.setPadding(dp(14), dp(12), dp(14), dp(12));
+      card.setBackground(shape(CARD, 10));
+
+      TextView nameView = new TextView(this);
+      nameView.setText(entry.name);
+      nameView.setTextSize(15);
+      nameView.setTypeface(Typeface.create("sans-serif-medium", 0));
+      nameView.setTextColor(INK);
+      nameView.setSingleLine(true);
+      nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+      card.addView(nameView);
+
+      String subtitle = entry.protocolLabel() + " · " + entry.host + ":" + entry.port
+          + (entry.hasCredentials() ? " (с авторизацией)" : "");
+      TextView subView = new TextView(this);
+      subView.setText(subtitle);
+      subView.setTextSize(12);
+      subView.setTextColor(MUTED);
+      LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+      slp.topMargin = dp(4);
+      card.addView(subView, slp);
+
+      LinearLayout actions = new LinearLayout(this);
+      actions.setGravity(Gravity.CENTER_VERTICAL);
+      LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+      alp.topMargin = dp(10);
+      Button editBtn = smallNeutralButton("Изменить", () -> showProxyDialog(entry));
+      actions.addView(editBtn, new LinearLayout.LayoutParams(-2, dp(36)));
+      Button delBtn = smallDangerButton("Удалить", () -> confirmDeleteProxy(entry));
+      LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, dp(36));
+      dlp.leftMargin = dp(8);
+      actions.addView(delBtn, dlp);
+      card.addView(actions, alp);
+
+      LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+      clp.topMargin = dp(8);
+      c.addView(card, clp);
+    }
+  }
+
+  private void styleDialogField(EditText field, String hint) {
+    field.setSingleLine(true);
+    field.setTextSize(14);
+    field.setTextColor(INK);
+    field.setHintTextColor(MUTED);
+    field.setHint(hint);
+    field.setPadding(dp(12), dp(8), dp(12), dp(8));
+    field.setBackground(shape(CARD, 8));
+  }
+
+  private void addDialogLabel(LinearLayout parent, String text) {
+    TextView lbl = new TextView(this);
+    lbl.setText(text);
+    lbl.setTextSize(12);
+    lbl.setTextColor(MUTED);
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+    lp.topMargin = dp(10);
+    lp.bottomMargin = dp(4);
+    parent.addView(lbl, lp);
+  }
+
+  private void showProxyDialog(ProxyPolicy.ProxyEntry existing) {
+    if (isDestroyed() || isFinishing()) return;
+    if (proxyDialog != null && proxyDialog.isShowing()) {
+      proxyDialog.dismiss();
+      proxyDialog = null;
+    }
+
+    ScrollView scroll = new ScrollView(this);
+    LinearLayout content = column();
+    content.setPadding(dp(18), dp(8), dp(18), dp(10));
+    scroll.addView(content);
+
+    addDialogLabel(content, "Название");
+    EditText nameField = new EditText(this);
+    styleDialogField(nameField, "Мой прокси");
+    nameField.setFilters(new android.text.InputFilter[] {
+        new android.text.InputFilter.LengthFilter(ProxyPolicy.MAX_NAME_CP)});
+    content.addView(nameField, new LinearLayout.LayoutParams(-1, -2));
+
+    addDialogLabel(content, "Протокол");
+    final String[] selectedProtocol = {
+        existing != null ? existing.protocol : ProxyPolicy.PROTOCOL_SOCKS5};
+    final boolean[] useTls = {existing != null && existing.useTls};
+
+    LinearLayout protoRow = new LinearLayout(this);
+    Button socksBtn = new Button(this);
+    socksBtn.setText("SOCKS5");
+    socksBtn.setAllCaps(false);
+    socksBtn.setTextSize(13);
+    socksBtn.setTypeface(Typeface.create("sans-serif-medium", 0));
+    socksBtn.setMinHeight(0);
+    socksBtn.setMinWidth(0);
+    LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(0, dp(42), 1);
+    sblp.rightMargin = dp(6);
+    protoRow.addView(socksBtn, sblp);
+
+    Button httpBtn = new Button(this);
+    httpBtn.setText("HTTP/HTTPS");
+    httpBtn.setAllCaps(false);
+    httpBtn.setTextSize(13);
+    httpBtn.setTypeface(Typeface.create("sans-serif-medium", 0));
+    httpBtn.setMinHeight(0);
+    httpBtn.setMinWidth(0);
+    LinearLayout.LayoutParams hblp = new LinearLayout.LayoutParams(0, dp(42), 1);
+    hblp.leftMargin = dp(6);
+    protoRow.addView(httpBtn, hblp);
+    content.addView(protoRow, new LinearLayout.LayoutParams(-1, -2));
+
+    Switch tlsSwitch = new Switch(this);
+    tlsSwitch.setText("Шифровать соединение с прокси (TLS)");
+    tlsSwitch.setTextSize(13);
+    tlsSwitch.setTextColor(INK);
+    tlsSwitch.setChecked(useTls[0]);
+    LinearLayout.LayoutParams tlsLp = new LinearLayout.LayoutParams(-1, -2);
+    tlsLp.topMargin = dp(8);
+    content.addView(tlsSwitch, tlsLp);
+
+    Runnable syncProtocolUi = () -> {
+      boolean isSocks = ProxyPolicy.PROTOCOL_SOCKS5.equals(selectedProtocol[0]);
+      socksBtn.setTextColor(isSocks ? ACCENT_INK : INK);
+      socksBtn.setBackground(shape(isSocks ? ACCENT : CARD, 8));
+      httpBtn.setTextColor(!isSocks ? ACCENT_INK : INK);
+      httpBtn.setBackground(shape(!isSocks ? ACCENT : CARD, 8));
+      tlsSwitch.setVisibility(isSocks ? View.GONE : View.VISIBLE);
+    };
+    socksBtn.setOnClickListener(v -> {
+      selectedProtocol[0] = ProxyPolicy.PROTOCOL_SOCKS5;
+      useTls[0] = false;
+      tlsSwitch.setChecked(false);
+      syncProtocolUi.run();
+    });
+    httpBtn.setOnClickListener(v -> {
+      selectedProtocol[0] = ProxyPolicy.PROTOCOL_HTTP_HTTPS;
+      syncProtocolUi.run();
+    });
+    tlsSwitch.setOnCheckedChangeListener((btn, checked) -> useTls[0] = checked);
+    syncProtocolUi.run();
+
+    addDialogLabel(content, "Адрес (IP или домен)");
+    EditText hostField = new EditText(this);
+    styleDialogField(hostField, "191.102.136.112");
+    hostField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+    hostField.setFilters(new android.text.InputFilter[] {
+        new android.text.InputFilter.LengthFilter(ProxyPolicy.MAX_HOST_LEN)});
+    content.addView(hostField, new LinearLayout.LayoutParams(-1, -2));
+
+    addDialogLabel(content, "Порт");
+    EditText portField = new EditText(this);
+    styleDialogField(portField, "8000");
+    portField.setInputType(InputType.TYPE_CLASS_NUMBER);
+    portField.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(5)});
+    content.addView(portField, new LinearLayout.LayoutParams(-1, -2));
+
+    addDialogLabel(content, "Логин (опционально)");
+    EditText userField = new EditText(this);
+    styleDialogField(userField, "Логин");
+    userField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+    userField.setSaveEnabled(false);
+    userField.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+    content.addView(userField, new LinearLayout.LayoutParams(-1, -2));
+
+    addDialogLabel(content, "Пароль (опционально)");
+    LinearLayout passRow = new LinearLayout(this);
+    passRow.setGravity(Gravity.CENTER_VERTICAL);
+    EditText passField = new EditText(this);
+    styleDialogField(passField, "Пароль");
+    final boolean[] showPassword = {false};
+    passField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    passField.setTypeface(Typeface.create("sans-serif", 0));
+    passField.setSaveEnabled(false);
+    passField.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+    passRow.addView(passField, new LinearLayout.LayoutParams(0, -2, 1));
+
+    Button togglePassBtn = new Button(this);
+    togglePassBtn.setText("Показать");
+    togglePassBtn.setAllCaps(false);
+    togglePassBtn.setTextSize(12);
+    togglePassBtn.setTextColor(INK);
+    togglePassBtn.setBackground(shape(0xff29202b, 8));
+    togglePassBtn.setMinWidth(0);
+    togglePassBtn.setMinHeight(0);
+    togglePassBtn.setSingleLine(true);
+    togglePassBtn.setPadding(dp(10), 0, dp(10), 0);
+    togglePassBtn.setOnClickListener(v -> {
+      showPassword[0] = !showPassword[0];
+      passField.setInputType(InputType.TYPE_CLASS_TEXT
+          | (showPassword[0]
+              ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+              : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+      passField.setTypeface(Typeface.create("sans-serif", 0));
+      passField.setSelection(passField.length());
+      togglePassBtn.setText(showPassword[0] ? "Скрыть" : "Показать");
+    });
+    LinearLayout.LayoutParams tplp = new LinearLayout.LayoutParams(-2, dp(42));
+    tplp.leftMargin = dp(8);
+    passRow.addView(togglePassBtn, tplp);
+    content.addView(passRow, new LinearLayout.LayoutParams(-1, -2));
+
+    if (existing != null) {
+      nameField.setText(existing.name);
+      hostField.setText(existing.host);
+      portField.setText(String.valueOf(existing.port));
+      userField.setText(existing.username);
+      passField.setText(existing.password);
+    }
+
+    AlertDialog dialog = new AlertDialog.Builder(this)
+        .setTitle(existing == null ? "Добавить прокси" : "Изменить прокси")
+        .setView(scroll)
+        .setNegativeButton("Отмена", null)
+        .setPositiveButton("Сохранить", null)
+        .create();
+    dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+      nameField.setError(null);
+      hostField.setError(null);
+      portField.setError(null);
+      userField.setError(null);
+      passField.setError(null);
+
+      final String validName;
+      try {
+        validName = ProxyPolicy.normalizeName(nameField.getText().toString());
+      } catch (IllegalArgumentException e) {
+        nameField.requestFocus();
+        nameField.setError(e.getMessage());
+        return;
+      }
+
+      final String validProtocol = ProxyPolicy.normalizeProtocol(selectedProtocol[0]);
+      final boolean validTls = ProxyPolicy.PROTOCOL_HTTP_HTTPS.equals(validProtocol) && useTls[0];
+
+      final String validHost;
+      try {
+        validHost = ProxyPolicy.normalizeHost(hostField.getText().toString());
+      } catch (IllegalArgumentException e) {
+        hostField.requestFocus();
+        hostField.setError(e.getMessage());
+        return;
+      }
+
+      final int validPort;
+      try {
+        String rawPort = portField.getText().toString().trim();
+        if (rawPort.isEmpty()) {
+          throw new IllegalArgumentException("Укажите порт от 1 до 65535.");
+        }
+        validPort = ProxyPolicy.normalizePort(Integer.parseInt(rawPort));
+      } catch (IllegalArgumentException e) {
+        portField.requestFocus();
+        portField.setError("Порт должен быть от 1 до 65535.");
+        return;
+      }
+
+      final String validUser;
+      try {
+        validUser = ProxyPolicy.normalizeUsername(userField.getText().toString());
+      } catch (IllegalArgumentException e) {
+        userField.requestFocus();
+        userField.setError(e.getMessage());
+        return;
+      }
+
+      final String validPass;
+      try {
+        validPass = ProxyPolicy.normalizePassword(passField.getText().toString());
+      } catch (IllegalArgumentException e) {
+        passField.requestFocus();
+        passField.setError(e.getMessage());
+        return;
+      }
+
+      ProxyPolicy.ProxyEntry entry = existing == null
+          ? ProxyPolicy.ProxyEntry.create(
+              validName, validProtocol, validTls, validHost, validPort, validUser, validPass)
+          : new ProxyPolicy.ProxyEntry(
+              existing.id, validName, validProtocol, validTls, validHost, validPort, validUser, validPass);
+
+      final ProxyPolicy.State nextState;
+      try {
+        nextState = ProxyVault.load(this).upsert(entry);
+      } catch (IllegalArgumentException e) {
+        nameField.requestFocus();
+        nameField.setError(e.getMessage());
+        return;
+      }
+
+      try {
+        ProxyVault.save(this, nextState);
+      } catch (Exception e) {
+        toast("Не удалось сохранить прокси");
+        return;
+      }
+
+      dialog.dismiss();
+      if (proxyDialog == dialog) proxyDialog = null;
+      proxiesSettings();
+      toast("Прокси сохранён");
+    }));
+    proxyDialog = dialog;
+    dialog.show();
+  }
+
+  private void confirmDeleteProxy(ProxyPolicy.ProxyEntry entry) {
+    if (isDestroyed() || isFinishing()) return;
+    if (proxyDialog != null && proxyDialog.isShowing()) {
+      proxyDialog.dismiss();
+      proxyDialog = null;
+    }
+    ExclusionPolicy.State excl = ExclusionPolicy.load(this);
+    int usedCount = 0;
+    for (String assignedProxyId : excl.proxyAssignedApps().values()) {
+      if (entry.id.equals(assignedProxyId)) {
+        usedCount++;
+      }
+    }
+    final int refs = usedCount;
+    String msg = refs > 0
+        ? "Прокси используется в приложениях (" + refs
+            + "). После удаления они перейдут на «Через основной ВПН.»"
+        : "Удалить прокси «" + entry.name + "»?";
+
+    AlertDialog dialog = new AlertDialog.Builder(this)
+        .setTitle("Удалить прокси?")
+        .setMessage(msg)
+        .setNegativeButton("Отмена", null)
+        .setPositiveButton("Удалить", (d, w) -> {
+          try {
+            ProxyPolicy.State nextProxies = ProxyVault.load(this).removeById(entry.id);
+            ProxyVault.save(this, nextProxies);
+            if (refs > 0) {
+              ExclusionPolicy.State nextExcl = ExclusionPolicy.load(this).clearProxyReferences(entry.id);
+              ExclusionPolicy.save(this, nextExcl);
+            }
+            if (Engine.running) {
+              applyExclusionsNow(true);
+            }
+            proxiesSettings();
+            toast("Прокси удалён");
+          } catch (Exception e) {
+            toast("Не удалось удалить прокси");
+          }
+        })
+        .create();
+    proxyDialog = dialog;
+    dialog.show();
+  }
+
+  private void showAppRouteDialog(String pkg, String appLabel) {
+    if (isDestroyed() || isFinishing()) return;
+    if (routeDialog != null && routeDialog.isShowing()) {
+      routeDialog.dismiss();
+      routeDialog = null;
+    }
+
+    ExclusionPolicy.State policy = ExclusionPolicy.load(this);
+    ProxyPolicy.State proxyState = ProxyVault.load(this);
+    String rawRoute = policy.routeForApplication(pkg);
+    String effectiveRoute = rawRoute;
+    if (rawRoute != null && rawRoute.startsWith(ExclusionPolicy.ROUTE_PROXY_PREFIX)) {
+      String pid = rawRoute.substring(ExclusionPolicy.ROUTE_PROXY_PREFIX.length());
+      if (proxyState.findById(pid) == null) {
+        effectiveRoute = ExclusionPolicy.ROUTE_MAIN_VPN;
+      }
+    }
+
+    ScrollView scroll = new ScrollView(this);
+    LinearLayout content = column();
+    content.setPadding(dp(16), dp(8), dp(16), dp(10));
+    scroll.addView(content);
+
+    final AlertDialog[] holder = new AlertDialog[1];
+    final String activeRoute = effectiveRoute;
+
+    addRouteChoiceRow(
+        content,
+        "Через основной ВПН.",
+        "Весь трафик приложения идёт через основной VPN",
+        ExclusionPolicy.ROUTE_MAIN_VPN.equals(activeRoute),
+        () -> {
+          ExclusionPolicy.State next =
+              ExclusionPolicy.load(this).setApplicationRoute(pkg, ExclusionPolicy.ROUTE_MAIN_VPN);
+          if (holder[0] != null) holder[0].dismiss();
+          routeDialog = null;
+          saveExclusions(next, true);
+        });
+
+    addRouteChoiceRow(
+        content,
+        "Напрямую (в обход VPN)",
+        "Прямой доступ через Wi-Fi или мобильную сеть",
+        ExclusionPolicy.ROUTE_DIRECT.equals(activeRoute),
+        () -> {
+          ExclusionPolicy.State next =
+              ExclusionPolicy.load(this).setApplicationRoute(pkg, ExclusionPolicy.ROUTE_DIRECT);
+          if (holder[0] != null) holder[0].dismiss();
+          routeDialog = null;
+          saveExclusions(next, true);
+        });
+
+    for (ProxyPolicy.ProxyEntry proxy : proxyState.proxies) {
+      final String targetRoute = ExclusionPolicy.ROUTE_PROXY_PREFIX + proxy.id;
+      addRouteChoiceRow(
+          content,
+          proxy.name,
+          proxy.protocolLabel() + " · " + proxy.host + ":" + proxy.port,
+          targetRoute.equals(activeRoute),
+          () -> {
+            ExclusionPolicy.State next =
+                ExclusionPolicy.load(this).setApplicationRoute(pkg, targetRoute);
+            if (holder[0] != null) holder[0].dismiss();
+            routeDialog = null;
+            saveExclusions(next, true);
+          });
+    }
+
+    TextView hintView = new TextView(this);
+    hintView.setText("Что бы добавить новый прокси зайдите в настройки");
+    hintView.setTextSize(12);
+    hintView.setTextColor(MUTED);
+    LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+    hlp.topMargin = dp(12);
+    content.addView(hintView, hlp);
+
+    Button goProxies = new Button(this);
+    goProxies.setText("Настройки прокси ›");
+    goProxies.setAllCaps(false);
+    goProxies.setTextSize(13);
+    goProxies.setTextColor(ACCENT);
+    goProxies.setBackground(shape(CARD, 8));
+    goProxies.setMinHeight(0);
+    goProxies.setMinWidth(0);
+    goProxies.setPadding(dp(12), dp(8), dp(12), dp(8));
+    goProxies.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+    LinearLayout.LayoutParams gplp = new LinearLayout.LayoutParams(-1, -2);
+    gplp.topMargin = dp(8);
+    content.addView(goProxies, gplp);
+    goProxies.setOnClickListener(v -> {
+      if (holder[0] != null) holder[0].dismiss();
+      routeDialog = null;
+      proxiesSettings();
+    });
+
+    AlertDialog dialog = new AlertDialog.Builder(this)
+        .setTitle("Маршрут: " + appLabel)
+        .setView(scroll)
+        .setNegativeButton("Закрыть", null)
+        .create();
+    holder[0] = dialog;
+    routeDialog = dialog;
+    dialog.show();
+  }
+
+  private void addRouteChoiceRow(
+      LinearLayout parent, String label, String detail, boolean selected, Runnable onSelect) {
+    LinearLayout row = column();
+    row.setPadding(dp(12), dp(10), dp(12), dp(10));
+    GradientDrawable bg = shape(selected ? 0xff2f1f29 : CARD, 10);
+    if (selected) {
+      bg.setStroke(dp(1), ACCENT);
+    }
+    row.setBackground(bg);
+
+    TextView titleView = new TextView(this);
+    titleView.setText((selected ? "● " : "○ ") + label);
+    titleView.setTextSize(14);
+    titleView.setTypeface(Typeface.create("sans-serif-medium", selected ? Typeface.BOLD : 0));
+    titleView.setTextColor(selected ? ACCENT : INK);
+    row.addView(titleView);
+
+    if (detail != null && !detail.isEmpty()) {
+      TextView subView = new TextView(this);
+      subView.setText(detail);
+      subView.setTextSize(11);
+      subView.setTextColor(MUTED);
+      LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+      slp.topMargin = dp(2);
+      row.addView(subView, slp);
+    }
+
+    row.setOnClickListener(v -> onSelect.run());
+    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+    rlp.topMargin = dp(6);
+    parent.addView(row, rlp);
+  }
+
   private void addExcludedAppRow(
-      LinearLayout parent, String label, String pkg, Drawable icon, Runnable onRemove) {
+      LinearLayout parent,
+      String label,
+      String pkg,
+      Drawable icon,
+      String routeValue,
+      ProxyPolicy.State proxyState,
+      Runnable onRemove) {
     LinearLayout row = new LinearLayout(this);
     row.setGravity(Gravity.CENTER_VERTICAL);
     row.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -1663,14 +2228,58 @@ public class HomeActivity extends Activity {
     pkgView.setSingleLine(true);
     pkgView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
     textCol.addView(pkgView);
+
+    String routeText;
+    boolean isProxyAssigned = false;
+    if (ExclusionPolicy.ROUTE_MAIN_VPN.equals(routeValue)) {
+      routeText = "Маршрут: Через основной ВПН.";
+    } else if (routeValue != null && routeValue.startsWith(ExclusionPolicy.ROUTE_PROXY_PREFIX)) {
+      String pid = routeValue.substring(ExclusionPolicy.ROUTE_PROXY_PREFIX.length());
+      ProxyPolicy.ProxyEntry proxy = proxyState == null ? null : proxyState.findById(pid);
+      if (proxy != null) {
+        routeText = "Маршрут: Прокси «" + proxy.name + "»";
+        isProxyAssigned = true;
+      } else {
+        routeText = "Маршрут: Через основной ВПН.";
+      }
+    } else {
+      routeText = "Маршрут: Напрямую (в обход VPN)";
+    }
+    TextView routeView = new TextView(this);
+    routeView.setText(routeText);
+    routeView.setTextSize(11);
+    routeView.setTextColor(isProxyAssigned ? ACCENT : MUTED);
+    routeView.setSingleLine(true);
+    routeView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    textCol.addView(routeView);
+
     row.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1));
+    Button extraBtn = smallNeutralButton("EXTRA", () -> showAppRouteDialog(pkg, label));
+    LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(-2, dp(36));
+    elp.leftMargin = dp(6);
+    row.addView(extraBtn, elp);
     Button del = smallDangerButton("Удалить", onRemove);
-    LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, dp(38));
-    dlp.leftMargin = dp(8);
+    LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, dp(36));
+    dlp.leftMargin = dp(6);
     row.addView(del, dlp);
     LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
     rlp.topMargin = dp(8);
     parent.addView(row, rlp);
+  }
+
+  private Button smallNeutralButton(String text, Runnable onClick) {
+    Button b = new Button(this);
+    b.setText(text);
+    b.setAllCaps(false);
+    b.setTextSize(12);
+    b.setTextColor(INK);
+    b.setBackground(shape(0xff29202b, 8));
+    b.setMinWidth(0);
+    b.setMinHeight(0);
+    b.setSingleLine(true);
+    b.setPadding(dp(10), 0, dp(10), 0);
+    b.setOnClickListener(v -> onClick.run());
+    return b;
   }
 
   private Button smallDangerButton(String text, Runnable onClick) {
@@ -1680,7 +2289,10 @@ public class HomeActivity extends Activity {
     b.setTextSize(12);
     b.setTextColor(DANGER_INK);
     b.setBackground(shape(DANGER_BG, 8));
-    b.setPadding(dp(12), 0, dp(12), 0);
+    b.setMinWidth(0);
+    b.setMinHeight(0);
+    b.setSingleLine(true);
+    b.setPadding(dp(10), 0, dp(10), 0);
     b.setOnClickListener(v -> onClick.run());
     return b;
   }
@@ -1901,6 +2513,8 @@ public class HomeActivity extends Activity {
   protected void onPause() {
     if (liveSupport != null) { liveSupport.dismiss(); liveSupport = null; }
     if (billingDialog != null) { billingDialog.dismiss(); billingDialog = null; }
+    if (proxyDialog != null) { proxyDialog.dismiss(); proxyDialog = null; }
+    if (routeDialog != null) { routeDialog.dismiss(); routeDialog = null; }
     ui.removeCallbacks(refresh);
     super.onPause();
   }
@@ -1908,6 +2522,8 @@ public class HomeActivity extends Activity {
   protected void onDestroy() {
     if (liveSupport != null) { liveSupport.dismiss(); liveSupport = null; }
     if (billingDialog != null) { billingDialog.dismiss(); billingDialog = null; }
+    if (proxyDialog != null) { proxyDialog.dismiss(); proxyDialog = null; }
+    if (routeDialog != null) { routeDialog.dismiss(); routeDialog = null; }
     billingExecutor.shutdownNow();
     ui.removeCallbacksAndMessages(null);
     super.onDestroy();
