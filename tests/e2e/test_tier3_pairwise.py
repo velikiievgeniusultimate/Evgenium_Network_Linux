@@ -82,10 +82,20 @@ finally:
 
     @tier(3)
     @feature("F3", "F6")
-    def test_pair_f03_f06_linux_tunnel_integrates_rust_binary_with_legacy_fallback(self) -> None:
-        vt = (REPO_ROOT / "src/vpn_tunnel.py").read_text(encoding="utf-8")
-        self.assertIn("evgenium-tunnel-rs", vt, "[AWAITING M3] src/vpn_tunnel.py lacks evgenium-tunnel-rs integration")
-        self.assertIn("ee-tls", vt)
+    def test_pair_f03_f06_bundled_cli_preserves_order_on_rs_retirement(self) -> None:
+        import runpy
+        vt = runpy.run_path(str(REPO_ROOT / "src/vpnctl.py"))["vpn_tunnel"]
+        with tempfile.TemporaryDirectory() as folder:
+            vt.ROOT = Path(folder)
+            old = ["ee-evgt-rs", "ee-evgt-ru", "ee-tls", "ee-evgt-ru-rs", "ru-udp", "ee-evgt"]
+            rank = vt.rank_api.Ranking(vt.ROOT / "ranking.json", old)
+            rank.bootstrap()
+            rank.save()
+            (vt.ROOT / "selection.json").write_text(json.dumps({"route": "ee-evgt-rs"}))
+            choices = vt.route_choices()
+            self.assertEqual(choices["selected"], "auto")
+            self.assertEqual(choices["order"], ["ee-evgt-ru", "ee-tls", "ru-udp", "ee-evgt"])
+            self.assertEqual(set(choices["entries"]), set(choices["order"]))
 
     @tier(3)
     @feature("F4", "F12")

@@ -124,13 +124,16 @@ class TestF06LinuxDistroRebrand(unittest.TestCase):
 
     @tier(1)
     @feature("F6")
-    def test_t1_vpn_tunnel_integrates_evgenium_tunnel_rs_carrier(self) -> None:
-        vpn_tunnel_txt = (REPO_ROOT / "src/vpn_tunnel.py").read_text(encoding="utf-8")
-        self.assertIn(
-            "evgenium-tunnel-rs",
-            vpn_tunnel_txt,
-            "[AWAITING M3] src/vpn_tunnel.py does not yet integrate evgenium-tunnel-rs carrier",
-        )
+    def test_t1_linux_routes_retire_rs_and_retain_both_evgt_entries(self) -> None:
+        import runpy
+        tunnel = runpy.run_path(str(REPO_ROOT / "src/vpn_tunnel.py"))
+        choices = {c["id"]: c for c in tunnel["CANDIDATES"]}
+        self.assertEqual(set(choices), {"ru-udp", "ee-tls", "ee-evgt", "ee-evgt-ru"})
+        self.assertTrue(choices["ee-evgt"]["evgt"])
+        self.assertEqual(choices["ee-evgt-ru"]["transport_port"], 24579)
+        self.assertNotIn("find_evgt_rs_binary", tunnel)
+        for port in ("24582", "24583"):
+            self.assertNotIn(port, tunnel["full_firewall"]())
 
     # ---- Tier 2: Boundary, Corner & Negative Cases ----
 
