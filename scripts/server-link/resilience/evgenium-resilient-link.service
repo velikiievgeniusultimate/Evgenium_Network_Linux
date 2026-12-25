@@ -1,0 +1,21 @@
+[Unit]
+Description=Evgenium verified multipath failover
+After=evgenium-link.service evgenium-link-probes.service
+Requires=evgenium-link.service
+Wants=evgenium-link-probes.service evgenium-link-home.service
+Wants=evgenium-link-rs.service evgenium-direct-gre.service
+Wants=evgenium-xhttpcf-probe.service evgenium-link-xhttp-cf.service
+After=evgenium-link-rs.service evgenium-direct-gre.service
+After=evgenium-xhttpcf-probe.service evgenium-link-xhttp-cf.service
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/evgenium-link/resilient-health.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+MemoryMax=96M
+CPUQuota=20%
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

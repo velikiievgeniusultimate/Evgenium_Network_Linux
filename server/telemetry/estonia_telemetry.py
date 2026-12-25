@@ -24,8 +24,7 @@ ESTONIA_UNITS = (
     'evgenium-direct-tls',
     'evgenium-direct-gre',
     'evgenium-direct-health',
-    'evgenium-carrier-reality',
-    'evgenium-carrier-xhttp',
+    'evgenium-ru-link-tcp',  # Shared TLS receiver for the Home standby.
     'evgenium-carrier-xhttp-cf',
     'x-ui',
     'nginx',

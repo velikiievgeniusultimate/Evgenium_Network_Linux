@@ -9,8 +9,13 @@ def command(*args, check=True):
     return subprocess.run(list(args), capture_output=True, text=True, check=check)
 
 cfg = json.loads(Path(sys.argv[1]).read_text())
+active = {'linkrs', 'gre', 'home', 'xhttpcf'}
+# A rollback-era config must not resurrect retired peers on the next boot.
+paths = {name: p for name, p in cfg['paths'].items() if name in active}
+if not paths:
+    raise SystemExit('No supported probe paths')
 if cfg['side'] == 'client':
-    for name, p in cfg['paths'].items():
+    for name, p in paths.items():
         ns = 'evg-probe-' + name
         interface = 'evg-p-' + name
         command('ip', 'netns', 'add', ns, check=False)
@@ -28,11 +33,11 @@ if cfg['side'] == 'client':
         command('ip', '-n', ns, 'route', 'replace', cfg['peer_ip']+'/32', 'dev', interface)
 else:
     table = command('nft', 'list', 'chain', 'inet', 'evg_ru_link', 'input').stdout
-    for name, p in cfg['paths'].items():
+    for name, p in paths.items():
         command(cfg['wg'], 'set', cfg['interface'], 'peer', p['public_key'], 'allowed-ips', p['ip']+'/32')
         command('ip', 'route', 'replace', p['ip']+'/32', 'dev', cfg['interface'])
         comment = 'evgenium-probe-' + name
-        if comment not in table:
+        if f'comment "{comment}"' not in table:
             command('nft', 'insert', 'rule', 'inet', 'evg_ru_link', 'input',
                     'iifname', cfg['interface'], 'ip', 'saddr', p['ip'],
                     'ip', 'protocol', 'icmp', 'accept', 'comment', '"'+comment+'"')

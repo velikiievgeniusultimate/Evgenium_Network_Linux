@@ -9,20 +9,21 @@ import signal
 import subprocess
 import time
 
-ORDER = ('linkrs', 'gre', 'tcp', 'hy', 'home', 'reality', 'xhttp', 'evgt', 'xhttpcf')
-PORTS = {'linkrs': 24547, 'gre': 24547, 'tcp': 24549, 'hy': 24545, 'home': 24553, 'reality': 24555, 'xhttp': 24557, 'xhttpcf': 24593, 'evgt': 24569}
+ORDER = ('linkrs', 'gre', 'home', 'xhttpcf')
+PORTS = {'linkrs': 24547, 'gre': 24547, 'home': 24553, 'xhttpcf': 24593}
 ENDPOINTS = {'linkrs': '10.203.120.1', 'gre': '10.203.119.1'}
-UNITS = {'linkrs': 'evgenium-link-rs.service', 'gre': 'evgenium-direct-gre.service'}
+UNITS = {'linkrs': 'evgenium-link-rs.service', 'gre': 'evgenium-direct-gre.service',
+         'home': 'evgenium-link-home.service', 'xhttpcf': 'evgenium-link-xhttp-cf.service'}
 BASE = Path('/var/lib/evgenium-link')
 LOG = Path('/var/log/evgenium-link/health.jsonl')
 STOP = False
 
-def choose(mode, streaks, failures, since_switch, preferred='tcp'):
-    # Short-HTTPS fallback has higher jitter. Avoid bouncing to a poorer path
-    # after two delayed pings; still recover after three consecutive misses.
-    if since_switch < (15 if mode == 'evgt' else 6):
+def choose(mode, streaks, failures, since_switch, preferred=ORDER[0]):
+    if preferred not in ORDER:
+        preferred = ORDER[0]
+    if since_switch < 6:
         return None
-    if failures >= (3 if mode == 'evgt' else 2):
+    if failures >= 2:
         return next((p for p in ORDER if p != mode and streaks.get(p, 0) >= 2), None)
     if mode != preferred and since_switch >= 180 and streaks.get(preferred, 0) >= 90:
         return preferred
@@ -81,7 +82,7 @@ def main():
                 continue
             mode = (BASE/'mode').read_text().strip()
             futures = {p:pool.submit(ping,'evg-probe-'+p) for p in ORDER}
-            real = pool.submit(ping,'evg-link',3 if mode == 'evgt' else 1)
+            real = pool.submit(ping,'evg-link')
             paths = {p:f.result() for p,f in futures.items()}
             main_probe = real.result()
             inner = main_probe['ok']
@@ -96,7 +97,7 @@ def main():
                 'monotonic':round(start,2),'mode':mode,'local_ok':endpoint.returncode==0,
                 'inner_ok':inner,'main_probe':main_probe,'actual_endpoint':actual,'endpoint_matches_mode':matches,
                 'paths':paths,'failures':failures}
-            preferred = (BASE/'preferred-mode').read_text().strip() if (BASE/'preferred-mode').exists() else 'tcp'
+            preferred = (BASE/'preferred-mode').read_text().strip() if (BASE/'preferred-mode').exists() else ORDER[0]
             target = choose(mode,streaks,failures,start-last_switch,preferred)
             if target:
                 r = command(['python3','/opt/evgenium-link/transport.py',target], 10)
@@ -108,7 +109,7 @@ def main():
             repair = stalled_transport(target if target and row.get('action_ok') else mode,
                                        inner, bad, {p:start-restarted[p] for p in ORDER})
             if repair:
-                unit = UNITS.get(repair, 'evgenium-link-'+repair+'.service')
+                unit = UNITS[repair]
                 r = command(['systemctl','restart',unit], 10)
                 restarted[repair] = time.monotonic()
                 row['transport_repair'] = {'path':repair,'ok':r.returncode==0,

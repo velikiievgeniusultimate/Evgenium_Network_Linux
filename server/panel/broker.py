@@ -486,8 +486,8 @@ def health():
         'evgenium-connect-front',
         'evgenium-panel-tunnel',
         'evgenium-telemetry',
-        'evgenium-link-tcp',
-        'evgenium-link-hy',
+        'evgenium-home-bridge',
+        'evgenium-link-home',
         'evgenium-link-xhttp-cf',
         'evgenium-direct-gre',
     )

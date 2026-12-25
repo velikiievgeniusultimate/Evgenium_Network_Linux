@@ -14,9 +14,11 @@ start)
  test ! -e /sys/class/net/evg-wg
  ip link add evg-wg type wireguard
  ip link set evg-wg netns evg-link
- mode=$(cat /var/lib/evgenium-link/mode 2>/dev/null || echo direct)
+ mode=$(cat /var/lib/evgenium-link/mode 2>/dev/null || echo linkrs)
  case "$mode" in
-  linkrs|gre|hy|tcp|direct|home|reality|xhttp|evgt|xhttpcf) ;;
+  linkrs|gre|home|xhttpcf) ;;
+  # Migrate a persisted legacy selection on the next boot.
+  hy|tcp|direct|reality|xhttp|evgt) mode=linkrs ;;
   *) exit 2;;
  esac
  ip netns exec evg-link "$wg" set evg-wg private-key /etc/evgenium-link/private.key listen-port 24544 peer "$(cat /etc/evgenium-link/peer.key)" allowed-ips 0.0.0.0/0 persistent-keepalive 25
