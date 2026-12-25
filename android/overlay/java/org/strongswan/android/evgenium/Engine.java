@@ -38,13 +38,13 @@ public class Engine extends Service {
   private long nextTransferAt;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private final Handler handler = new Handler(Looper.getMainLooper());
-  private Network connectedNetwork;
+  private volatile Network connectedNetwork;
   private Network attemptedNetwork;
   private Network operationNetwork;
   private String operationKind = "unknown";
   private volatile long generation;
   private int consecutive;
-  private long nextHealthAt;
+  private volatile long nextHealthAt;
   private android.os.PowerManager.WakeLock labWake;
   private volatile boolean busy;
   private final RecoveryPolicy recovery = new RecoveryPolicy();
@@ -52,11 +52,14 @@ public class Engine extends Service {
   private final StableRoutePolicy stableRoute = new StableRoutePolicy();
   private volatile Network retryNetwork;
   private int wantedRoute = -1;
+  private int lastVerifiedRoute = -1;
   private boolean migratedIndicesNow;
   private final VpnStateService.VpnStateListener nativeStateListener = () -> {
     VpnStateService v = vpn;
-    if (v == null || v.getState() != VpnStateService.State.CONNECTED)
+    if (v == null || v.getState() != VpnStateService.State.CONNECTED) {
       stableRoute.reset();
+      if (!busy && verified) nextHealthAt = 0;
+    }
   };
   private final ServiceConnection connection = new ServiceConnection() {
     public void onServiceConnected(ComponentName n, IBinder b) {
@@ -245,7 +248,7 @@ public class Engine extends Service {
         } else if ("rank".equals(cmd) || DiagnosticFlow.isDiagnostic(cmd))
           rank();
         else
-          connectWanted(true);
+          connectWanted();
       } catch (NetworkChanged e) {
         if (!cancel && instance == this && mine == generation) {
           verified = false;
@@ -277,7 +280,7 @@ public class Engine extends Service {
         diagnosticRun = "";
         busy = false;
         if (!cancel && mine == generation) {
-          nextHealthAt = SystemClock.elapsedRealtime() + 15000;
+          nextHealthAt = SystemClock.elapsedRealtime() + 10000;
           handler.postDelayed(() -> monitorTick(mine), 1000);
         }
       }
@@ -300,8 +303,8 @@ public class Engine extends Service {
       return;
     }
     if (!busy
-        && (now >= nextHealthAt
-            || TunnelCarrier.offlineMillis() >= 3000)) {
+        && (now >= nextHealthAt || !Objects.equals(connectedNetwork, NetworkAccess.select(this))
+            || TunnelCarrier.delayedHeartbeat() || TunnelCarrier.offlineMillis() >= 3000)) {
       monitor(mine);
     } else
       handler.postDelayed(() -> monitorTick(mine), 1000);
@@ -363,7 +366,7 @@ public class Engine extends Service {
         verified = false;
         record
         ("health_failed", current, new JSONObject(), safe(e));
-        if (++consecutive >= 2 || TunnelCarrier.offlineMillis() >= 3000) {
+        if (++consecutive >= 2 || TunnelCarrier.offlineMillis() >= 3000 || TunnelCarrier.delayedHeartbeat()) {
           consecutive = 0;
           try {
             if (wantedRoute >= 0) {
@@ -384,8 +387,8 @@ public class Engine extends Service {
       } finally {
         busy = false;
         if (!cancel && mine == generation) {
-          nextHealthAt = SystemClock.elapsedRealtime() + (consecutive > 0 ? 3000 : 15000);
-          handler.postDelayed(() -> monitorTick(mine), 1000);
+          nextHealthAt = SystemClock.elapsedRealtime() + (consecutive > 0 ? 350 : 10000);
+          handler.postDelayed(() -> monitorTick(mine), consecutive > 0 ? 350 : 1000);
         }
       }
     });
@@ -405,6 +408,10 @@ public class Engine extends Service {
     return id;
   }
   private void connectRoute(int route) throws Exception {
+    connectRoute(route, false, -1);
+  }
+  private static final class RestoredIngress extends IOException {}
+  private void connectRoute(int route, boolean quick, int standby) throws Exception {
     final long mine = generation;
     if (cancel || instance != this)
       throw new InterruptedException();
@@ -476,41 +483,53 @@ public class Engine extends Service {
           .putExtra(VpnProfileDataSource.KEY_UUID, uuid.toString()));
     })) throw new InterruptedException();
     record("start", current, new JSONObject(), "");
-    while (SystemClock.elapsedRealtime() - start < 45000) {
-      if (cancel || instance != this || mine != generation)
-        throw new InterruptedException();
-      Thread.sleep(250);
-      checkNetwork();
-      VpnStateService v = vpn;
-      if (v == null || v.getProfile() == null || !uuid.equals(v.getProfile().getUUID()))
-        continue;
-      // Restarting the same profile must not consume its old CONNECTED/error
-      // state before Charon has processed this new connection request.
-      if (v == previousState && v.getConnectionID() <= previousConnection) continue;
-      if (v.getState() == VpnStateService.State.CONNECTED) {
-        String ip = ExitProbe.get(this);
-        if (!Credentials.EE.equals(ip))
-          throw new IOException("unexpected_exit");
+    long budget = RouteDiscovery.handshakeMillis(quick, false);
+    final Network network = operationNetwork;
+    try (RouteDiscovery.Watch watch = new RouteDiscovery.Watch(standby, id ->
+        !cancel && generation == mine && instance == this && TunnelCarrier.available(this,network,id,true))) {
+      while (SystemClock.elapsedRealtime() - start < budget) {
+        if (cancel || instance != this || mine != generation)
+          throw new InterruptedException();
+        Thread.sleep(250);
         checkNetwork();
-        if (!connectionGuard.run(mine, () -> {
-          if (cancel || instance != this) return;
-          connectedNetwork = operationNetwork;
-          recovery.connected();
-          nextTransferAt = 0;
-          stableRoute.observe(stabilitySession(mine), SystemClock.elapsedRealtime());
-          verified = true;
-          set("Подключено: " + LABELS[route]);
-        })) throw new InterruptedException();
-        record
-        ("connected", current,
-            new JSONObject()
-                .put("connect_ms", SystemClock.elapsedRealtime() - start)
-                .put("exit", ip),
-            "");
-        return;
+        VpnStateService v = vpn;
+        if (v == null || v.getProfile() == null || !uuid.equals(v.getProfile().getUUID()))
+          continue;
+        // Restarting the same profile must not consume its old CONNECTED/error
+        // state before Charon has processed this new connection request.
+        if (v == previousState && v.getConnectionID() <= previousConnection) continue;
+        if (v.getState() == VpnStateService.State.CONNECTED) {
+          String ip = ExitProbe.get(this);
+          if (!Credentials.EE.equals(ip))
+            throw new IOException("unexpected_exit");
+          checkNetwork();
+          if (!connectionGuard.run(mine, () -> {
+            if (cancel || instance != this) return;
+            connectedNetwork = operationNetwork;
+            lastVerifiedRoute = route;
+            recovery.connected();
+            nextTransferAt = 0;
+            stableRoute.observe(stabilitySession(mine), SystemClock.elapsedRealtime());
+            verified = true;
+            set("Подключено: " + LABELS[route]);
+          })) throw new InterruptedException();
+          record
+          ("connected", current,
+              new JSONObject()
+                  .put("connect_ms", SystemClock.elapsedRealtime() - start)
+                  .put("exit", ip),
+              "");
+          return;
+        }
+        if (v.getErrorState() != VpnStateService.ErrorState.NO_ERROR)
+          throw new IOException("ike_" + v.getErrorState().name());
+        String carrier = TunnelCarrier.stabilityToken();
+        if (route != 0 && carrier != null && !carrier.isEmpty()) {
+          budget = RouteDiscovery.handshakeMillis(quick, true);
+        } else if (watch.restored(SystemClock.elapsedRealtime() - start)) {
+          throw new RestoredIngress();
+        }
       }
-      if (v.getErrorState() != VpnStateService.ErrorState.NO_ERROR)
-        throw new IOException("ike_" + v.getErrorState().name());
     }
     throw new IOException("ike_timeout");
   }
@@ -520,6 +539,11 @@ public class Engine extends Service {
     stableRoute.reset();
     retryNetwork = NetworkAccess.select(this);
     long delay = recovery.failed(SystemClock.elapsedRealtime());
+    if (delay >= 0 && retryNetwork != null && !Objects.equals(retryNetwork, operationNetwork)) {
+      recovery.networkChanged(SystemClock.elapsedRealtime());
+      set("Сеть сменилась. Подключаюсь заново.");
+      return;
+    }
     if (delay >= 0) set(reason.replaceAll("[.\\s]+$", "") + ". Повторю автоматически через " + (delay / 1000) + " с.");
   }
   private void noRoutes() {
@@ -561,7 +585,7 @@ public class Engine extends Service {
     });
   }
   private void connectWanted() throws Exception { connectWanted(false); }
-  private void connectWanted(boolean explicitOrNewNetwork) throws Exception {
+  private void connectWanted(boolean handover) throws Exception {
     Credentials.ensureFresh(this);
     attemptedNetwork = operationNetwork;
     if (wantedRoute >= 0) {
@@ -575,22 +599,70 @@ public class Engine extends Service {
       }
       return;
     }
-    connectRanked(best());
+    connectRanked(best(), -1, handover);
   }
   private void connectRanked(int route) throws Exception { connectRanked(route, -1); }
+  private int[] discover(int[] routes) throws Exception {
+    final Network network = operationNetwork;
+    checkNetwork();
+    final long mine = generation;
+    int[] result = RouteDiscovery.prioritize(routes, route ->
+        !cancel && generation == mine && instance == this && TunnelCarrier.available(this,network,route,false));
+    checkNetwork();
+    return result;
+  }
   private void connectRanked(int first, int exclude) throws Exception {
-    // Freeze this pass: try each saved route once, without changing its place.
-    for (int route : ConnectionCandidates.attemptOrder(candidates(), first, exclude)) {
+    connectRanked(first, exclude, false);
+  }
+  private void connectRanked(int first, int exclude, boolean handover) throws Exception {
+    int[] order = ConnectionCandidates.attemptOrder(candidates(), first, exclude);
+    if (handover) {
+      // Only a live network change can reuse the previous ingress first.
+      // A user-initiated connection always starts at the saved leader.
+      order = RouteDiscovery.handover(order, lastVerifiedRoute, id ->
+          !cancel && instance == this && TunnelCarrier.available(this,operationNetwork,id,false));
+      checkNetwork();
+    }
+    boolean quick = order.length > 1 && !recovery.slowPass();
+    // On a fresh start the saved leader always goes first. A failed
+    // connection triggers only one parallel preflight of the remaining list.
+    if (exclude >= 0) order = discover(order);
+    int standby = (exclude >= 0 || recovery.pending()) ? lastVerifiedRoute : -1;
+    int retried = -1;
+    for (int i = 0; i < order.length; i++) {
       if (cancel) throw new InterruptedException();
+      int route = order[i];
+      if (route == retried) continue;
       try {
-        connectRoute(route);
+        connectRoute(route, quick, route == standby ? -1 : standby);
         return;
+      } catch (RestoredIngress restored) {
+        checkNetwork();
+        if (cancel) throw new InterruptedException();
+        retried = standby;
+        standby = -1;
+        record("failover", IDS[retried], new JSONObject(), "ingress_restored");
+        try {
+          connectRoute(retried, true, -1);
+          return;
+        } catch (Exception failed) {
+          if (cancel || failed instanceof InterruptedException) throw failed;
+          checkNetwork();
+          record("candidate_failed", IDS[retried], new JSONObject(), safe(failed));
+          // A TLS handshake is only a hint. Resume the interrupted candidate
+          // once, with the watch disarmed, if VPN authentication failed.
+          i--;
+        }
       } catch (Exception e) {
-        if (cancel)
+        if (cancel || e instanceof InterruptedException)
           throw e;
         checkNetwork();
         record
         ("candidate_failed", IDS[route], new JSONObject(), safe(e));
+        if (exclude < 0 && i == 0 && order.length > 2) {
+          int[] backups = discover(Arrays.copyOfRange(order, 1, order.length));
+          System.arraycopy(backups, 0, order, 1, backups.length);
+        }
       }
     }
     if (!cancel)

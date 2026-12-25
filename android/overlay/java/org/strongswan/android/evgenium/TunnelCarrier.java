@@ -148,6 +148,55 @@ public final class TunnelCarrier implements AutoCloseable {
     TunnelCarrier a = active;
     return a == null || a.closed || a.offlineSince == 0 ? 0 : Math.max(0, SystemClock.elapsedRealtime() - a.offlineSince);
   }
+  static boolean delayedHeartbeat() {
+    TunnelCarrier a = active;
+    Heartbeat h = a == null || a.closed ? null : a.heartbeat;
+    return h != null && h.delayed(SystemClock.uptimeMillis());
+  }
+  private static SSLSocket tlsSocket(android.content.Context context, Socket raw,
+                                     int port, boolean evgt) throws Exception {
+    SSLSocket tls = (SSLSocket) Credentials.tls(context, true).getSocketFactory()
+        .createSocket(raw, Credentials.EE, port, true);
+    tls.setEnabledProtocols(new String[] {"TLSv1.3"});
+    SSLParameters params = tls.getSSLParameters();
+    params.setEndpointIdentificationAlgorithm("HTTPS");
+    if (evgt && Build.VERSION.SDK_INT >= 29)
+      params.setApplicationProtocols(new String[] {"evgenium/1"});
+    tls.setSSLParameters(params);
+    if (evgt && Build.VERSION.SDK_INT < 29)
+      org.conscrypt.Conscrypt.setApplicationProtocols(tls, new String[] {"evgenium/1"});
+    return tls;
+  }
+  private static void authenticate(SSLSocket tls, boolean evgt) throws IOException {
+    tls.startHandshake();
+    if (evgt && !"evgenium/1".equals(Build.VERSION.SDK_INT >= 29
+        ? tls.getApplicationProtocol() : org.conscrypt.Conscrypt.getApplicationProtocol(tls)))
+      throw new IOException("alpn_mismatch");
+  }
+  /** A reachability hint is never sufficient to mark a VPN connected.
+   * During handover the old session may still occupy a server slot, so
+   * reserve the second slot for the real carrier, not a preliminary TLS dial.
+   * Only a stalled replacement may check whether the previous ingress
+   * has genuinely recovered, after the old connection has been stopped. */
+  static boolean available(android.content.Context context, android.net.Network network,
+                           int route, boolean verifyPrevious) throws Exception {
+    if (network == null || route < 1 || route > 3) return false;
+    VpnService service = org.strongswan.android.logic.CharonVpnService.evgeniumInstance;
+    String host = route == 3 ? Credentials.RU : Credentials.EE;
+    int port = route == 3 ? 24579 : route == 2 ? 24578 : 24571;
+    try (Socket raw = new Socket(); SocketDeadline deadline = new SocketDeadline(raw, 1100)) {
+      raw.bind(new InetSocketAddress(0));
+      if (service != null && !service.protect(raw)) return false;
+      network.bindSocket(raw);
+      raw.connect(new InetSocketAddress(host, port), 700);
+      if (!verifyPrevious) return true;
+      try (SSLSocket tls = tlsSocket(context,raw,port,route!=1)) {
+        tls.setSoTimeout(900);
+        authenticate(tls,route!=1);
+        return true;
+      }
+    }
+  }
   private final CarrierQueue queue = new CarrierQueue(1024);
   private final ExecutorService threads = Executors.newFixedThreadPool(4);
   private long seq;
@@ -265,30 +314,13 @@ public final class TunnelCarrier implements AutoCloseable {
         raw.setTcpNoDelay(true);
         tcpSendBuffer = raw.getSendBufferSize();
         tcpReceiveBuffer = raw.getReceiveBufferSize();
-        tls = (SSLSocket)Credentials.tls(service, true)
-                  .getSocketFactory()
-                  .createSocket(raw, Credentials.EE, endpointPort, true);
-        tls.setEnabledProtocols(new String[] {"TLSv1.3"});
-        SSLParameters params = tls.getSSLParameters();
-        params.setEndpointIdentificationAlgorithm("HTTPS");
-        if (evgt && Build.VERSION.SDK_INT >= 29)
-          params.setApplicationProtocols(new String[] {"evgenium/1"});
-        tls.setSSLParameters(params);
-        if (evgt && Build.VERSION.SDK_INT < 29)
-          org.conscrypt.Conscrypt.setApplicationProtocols(
-              tls, new String[] {"evgenium/1"});
+        tls = tlsSocket(service,raw,endpointPort,evgt);
         tls.setSoTimeout(20000);
         DataInputStream in;
         DataOutputStream out;
         try (SocketDeadline handshake = new SocketDeadline(raw, 6000)) {
-        tls.startHandshake();
+        authenticate(tls,evgt);
         Log.i("Evgenium", "carrier_tls_authenticated");
-        if (evgt &&
-            !"evgenium/1".equals(
-                Build.VERSION.SDK_INT >= 29
-                    ? tls.getApplicationProtocol()
-                    : org.conscrypt.Conscrypt.getApplicationProtocol(tls)))
-          throw new IOException("alpn_mismatch");
         in = new DataInputStream(tls.getInputStream());
         out = new DataOutputStream(new BufferedOutputStream(
             tls.getOutputStream(), laboratory ? 65536 : 8192));

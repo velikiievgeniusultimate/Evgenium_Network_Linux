@@ -44,7 +44,8 @@ public final class ExitProbe {
   private static java.util.concurrent.Future<InetAddress[]> query;
   private static InetAddress[] cached;
   private static long cachedAt;
-  private static synchronized InetAddress resolveIndependent() throws Exception {
+  private static InetAddress resolveIndependent() throws Exception {
+    synchronized (resolver) {
     long now=android.os.SystemClock.elapsedRealtime();
     if(cached!=null && now-cachedAt<600000)return cached[0];
     // At most one DNS task: a resolver stall cannot accumulate threads or work.
@@ -58,13 +59,31 @@ public final class ExitProbe {
       if(cached!=null)return cached[0];throw new IOException("exit_probe_dns_timeout");
     } catch(java.util.concurrent.ExecutionException e){query=null;if(cached!=null)return cached[0];throw new IOException("exit_probe_dns_failed");}
   }
-  public static String get(android.content.Context context) throws Exception {
-    return checks.get(index -> get(context,index));
   }
-  private static String get(android.content.Context context, int index) throws Exception {
+  // Interrupting a Java task alone cannot cancel a blocked TLS socket.
+  private static final class Group implements AutoCloseable {
+    private final java.util.List<Socket> sockets = new java.util.ArrayList<>();
+    private boolean closed;
+    synchronized Socket open() throws IOException {
+      if (closed || Thread.currentThread().isInterrupted()) throw new IOException("probe_cancelled");
+      Socket socket = new Socket();
+      sockets.add(socket);
+      return socket;
+    }
+    @Override public synchronized void close() {
+      closed=true;
+      for (Socket socket : sockets) try { socket.close(); } catch(IOException ignored) {}
+    }
+  }
+  public static String get(android.content.Context context) throws Exception {
+    try (Group group = new Group()) {
+      return checks.get(index -> get(context,index,group));
+    }
+  }
+  private static String get(android.content.Context context, int index, Group group) throws Exception {
     String host=index==0?"1.1.1.1":index==1?"api.ipify.org":"1.0.0.1";
     InetAddress address=index==1?resolveIndependent():InetAddress.getByName(host);
-    try (Socket raw = new Socket(); SocketDeadline deadline = new SocketDeadline(raw, 4500)) {
+    try (Socket raw = group.open(); SocketDeadline deadline = new SocketDeadline(raw, 4500)) {
       raw.connect(new InetSocketAddress(address, 443), 3000);
       raw.setSoTimeout(3000);
       try (SSLSocket tls = (SSLSocket) factory(context).createSocket(raw, host, 443, true)) {

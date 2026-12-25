@@ -22,4 +22,5 @@ final class Heartbeat {
     long rtt=Math.max(0,now-sent); sent=-1; next=now+interval; return rtt;
   }
   synchronized boolean expired(long now) { return sent >= 0 && now - sent >= timeout; }
+  synchronized boolean delayed(long now) { return sent >= 0 && now - sent >= 2500; }
 }

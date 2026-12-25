@@ -35,11 +35,11 @@ Windows-стенде. Повторная проверка на физическ�
 
 [Установщик Windows 0.3.3 x64](https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/windows-v0.3.3)
 
-**Android 0.3.2 (`versionCode 25`)** поддерживает Android 8.0+ (arm64-v8a, armeabi-v7a, x86_64), выбор маршрута, виджет и просмотр подписки. Если телефон не может связаться с HSVDS, «Полная диагностика» и «Открыть живую заявку» могут использовать StarFive. Обе функции требуют согласия.
+**Android 0.3.3 (`versionCode 26`)** поддерживает Android 8.0+ (arm64-v8a, armeabi-v7a, x86_64), выбор маршрута, виджет и просмотр подписки. Если телефон не может связаться с HSVDS, «Полная диагностика» и «Открыть живую заявку» могут использовать StarFive. Обе функции требуют согласия.
 
 APK и исходный код GPL-2.0
 
-https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/android-v0.3.2
+https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/tag/android-v0.3.3
 
 **iPhone: официальный WireGuard и профиль из публичного сайта.** Введите тот же
 EVN1-токен и имя устройства, скачайте `.conf` и импортируйте в WireGuard. На каждом

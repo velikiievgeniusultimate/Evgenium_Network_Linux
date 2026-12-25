@@ -2,21 +2,60 @@
 package org.strongswan.android.evgenium;
 import java.io.IOException;
 import java.util.Locale;
+import java.util.ArrayList;
+import java.util.concurrent.*;
 final class ExitChecks {
   interface Probe { String get(int provider) throws Exception; }
+  private static final ExecutorService pool = Executors.newFixedThreadPool(3, r -> {
+    Thread t = new Thread(r, "evgenium-exit-check");
+    t.setDaemon(true);
+    return t;
+  });
+  private static final class Reply {
+    final int index;
+    final String ip;
+    Reply(int index, String ip) { this.index=index; this.ip=ip; }
+  }
   private volatile int preferred;
   String get(Probe probe) throws Exception {
-    Exception last=null; int first=preferred;
-    for(int n=0;n<3;n++) {
-      int i=(first+n)%3;
-      try {
-        String ip=probe.get(i);
-        if(!ipv4(ip))throw new IOException("exit_probe_format");
-        preferred=i;return ip; // Never hide an observed unexpected exit with another provider.
-      } catch(InterruptedException e){Thread.currentThread().interrupt();throw e;}
-      catch(Exception e){last=e;}
+    int first=preferred, pending=0;
+    Exception last=new IOException("exit_probe_failed");
+    ExecutorCompletionService<Reply> done = new ExecutorCompletionService<>(pool);
+    ArrayList<Future<Reply>> calls = new ArrayList<>();
+    try {
+      while (pending > 0 || calls.size() < 3) {
+        if (calls.size() < 3) {
+          int index=(first+calls.size())%3;
+          calls.add(done.submit(() -> {
+            String ip=probe.get(index);
+            if (!ipv4(ip)) throw new IOException("exit_probe_format");
+            return new Reply(index,ip);
+          }));
+          pending++;
+        }
+        Future<Reply> result = calls.size()==3 ? done.take() : done.poll(350,TimeUnit.MILLISECONDS);
+        if (result==null) continue;
+        pending--;
+        try {
+          Reply reply=result.get();
+          // Return the first valid IP, including a wrong one. Never search
+          // for a provider that happens to say what we wanted to hear.
+          preferred=reply.index;
+          return reply.ip;
+        } catch (ExecutionException error) {
+          Throwable cause=error.getCause();
+          if (cause instanceof InterruptedException) throw (InterruptedException)cause;
+          if (cause instanceof Error) throw (Error)cause;
+          if (cause instanceof Exception) last=(Exception)cause;
+        }
+      }
+      throw last;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw interrupted;
+    } finally {
+      for (Future<Reply> call : calls) call.cancel(true);
     }
-    throw last;
   }
   static boolean ipv4(String value) {
     if(value==null||!value.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))return false;

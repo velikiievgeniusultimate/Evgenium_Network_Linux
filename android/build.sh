@@ -30,7 +30,7 @@ cd "$build_dir/strongswan/src/frontends/android"
 if [[ ${EVG_ANDROID_RELEASE:-0} == 1 ]]; then
   ./gradlew assembleRelease testReleaseUnitTest
   "$here/sign-release.sh" app/build/outputs/apk/release/app-release-unsigned.apk "$build_dir/Evgenium-Android.apk" "$ANDROID_HOME"
-  cp -f "$build_dir/Evgenium-Android.apk" "$build_dir/Evgenium-Android-${EVG_ANDROID_VERSION:-0.3.2}.apk"
+  cp -f "$build_dir/Evgenium-Android.apk" "$build_dir/Evgenium-Android-${EVG_ANDROID_VERSION:-0.3.3}.apk"
 else
   ./gradlew assembleDebug testDebugUnitTest
 fi
