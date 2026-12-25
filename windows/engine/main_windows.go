@@ -127,7 +127,6 @@ func confirmedExpectedExit(port int, expected string, timeout time.Duration) boo
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return checkExit(client, [2]string{"https://api.ipify.org", "https://1.1.1.1/cdn-cgi/trace"}, expected, timeout)
 }
-func healthy(id string) bool { return confirmedExit(routePort(id), 7*time.Second) }
 func probe(t Transport) Rank {
 	r := Rank{ID: t.ID, Label: t.Label}
 	start := time.Now()
@@ -354,6 +353,7 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 	needRank := (c.Policy.Route == "" || c.Policy.Route == "auto") && len(st.Ranking) == 0
 	desired := choose(c, st.Ranking)
 	failures, carrierChanges := 0, 0
+	var lastVerifiedRTT time.Duration
 	var lastCarrierRebuild time.Time
 	lastNetworkCheck := time.Now()
 	lastRussiaCheck := time.Time{}
@@ -379,7 +379,7 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 			currentBridge.resetAllCarriers()
 			failures, carrierChanges = 0, 0
 		}
-		if core != nil && time.Since(lastNetworkCheck) > 30*time.Second {
+		if core != nil && (failures == 1 || time.Since(lastNetworkCheck) > 30*time.Second) {
 			lastNetworkCheck = time.Now()
 			changed := false
 			if lan, x := physicalLAN(); x == nil && strings.Join(lan, ",") != strings.Join(c.LAN, ",") {
@@ -403,12 +403,14 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 				core.stop()
 				core = nil
 				currentBridge.resetAllCarriers()
+				failures, carrierChanges = 0, 0
 			}
 		}
 		if desired == "" {
 			desired = transports[0].ID
 		}
 		if core == nil {
+			lastVerifiedRTT = 0
 			lastRussiaCheck = time.Time{}
 			st.RussiaState = ""
 			st.RussiaMessage = ""
@@ -473,7 +475,14 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 			_ = currentBridge.route(desired)
 		}
 		st.Route = desired
-		if len(russiaApplications(c.Policy)) > 0 && time.Since(lastRussiaCheck) > 30*time.Second {
+		_, adapterError := readyTunnelLUID()
+		started := time.Now()
+		budget := verificationBudget(lastVerifiedRTT, carrierChanges, len(st.Ranking))
+		verified := adapterError == nil && confirmedExit(routePort(desired), budget)
+		if verified {
+			lastVerifiedRTT = time.Since(started)
+		}
+		if verified && len(russiaApplications(c.Policy)) > 0 && time.Since(lastRussiaCheck) > 30*time.Second {
 			lastRussiaCheck = time.Now()
 			if confirmedExpectedExit(18558, "195.209.211.163", 4*time.Second) {
 				st.RussiaState = "ready"
@@ -483,8 +492,7 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 				st.RussiaMessage = "Российский выход не подтверждён. Для выбранных процессов нет перехода на местный IP или Эстонию."
 			}
 		}
-		_, adapterError := readyTunnelLUID()
-		if adapterError == nil && healthy(desired) {
+		if verified {
 			failures = 0
 			st.State = "connected"
 			carrierChanges = 0
@@ -514,7 +522,7 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 					st.RecoveryReason = "carrier_retry"
 					st.Message = "Проверяю резервное соединение. Адаптер VPN остаётся включён."
 					writeStatus(e.sid, st)
-					return time.Second
+					return 100 * time.Millisecond
 				}
 				st.RecoveryReason = "adapter_unavailable"
 				if adapterError == nil {
@@ -533,7 +541,7 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 			}
 		}
 		writeStatus(e.sid, st)
-		return 5 * time.Second
+		return nextHealthCheck(failures)
 	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -553,6 +561,7 @@ func (e *engineService) Execute(_ []string, requests <-chan svc.ChangeRequest, u
 				bridgeWork.Lock()
 				if next, x := readConfig(e.sid); x == nil {
 					c = next
+					lastVerifiedRTT = 0
 					failures, carrierChanges = 0, 0
 					lastCarrierRebuild = time.Time{}
 					st.ConfigRevision = c.Revision

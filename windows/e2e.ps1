@@ -275,9 +275,10 @@ try{
  try{
   if($oldRoute -eq 'ru-wg'){$program=$engine;$protocol='UDP';$port=51820}else{$program=Join-Path $app 'xray.exe';$protocol='TCP';$port=if($oldRoute -eq 'ru-tcp'){24580}else{24581}}
   $null=New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Action Block -Program $program -Protocol $protocol -RemoteAddress 195.209.211.163 -RemotePort $port
+  $timer=[Diagnostics.Stopwatch]::StartNew()
   $switched=$false
-  for($i=0;$i -lt 32;$i++){Start-Sleep -Seconds 2;$s=Read-EngineStatus;if($s.state -eq 'connected' -and $s.route -ne $oldRoute){$switched=$true;break}}
-  if(!$switched){throw 'Automatic carrier fallback failed'};Assert-Estonia
+  for($i=0;$i -lt 256;$i++){Start-Sleep -Milliseconds 250;$s=Read-EngineStatus;if($s.state -eq 'connected' -and $s.route -ne $oldRoute){$switched=$true;break}}
+  if(!$switched){throw 'Automatic carrier fallback failed'}; $timer.Stop(); Note ('Carrier recovery took '+$timer.ElapsedMilliseconds+' ms');Assert-Estonia
   if((Get-Process xray | Select-Object -First 1).Id -ne $beforeFailover){throw 'Carrier failover restarted working TUN/core'}
   Note 'Carrier failover preserved the Xray process and TUN session PASS.'
   Note ('Blocked '+$oldRoute+' -> automatic '+$s.route+' fallback PASS.')

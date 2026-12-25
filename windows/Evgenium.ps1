@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $global:EvgeniumExitCode = 0
-$script:Version = '0.3.2'
+$script:Version = '0.3.3'
 $script:OperationMessage = ''
 $global:EvgeniumInstallerStarted = $false
 $script:GuiPumpActive = $false

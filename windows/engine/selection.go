@@ -65,3 +65,21 @@ func rebuildAfterCarriers(mode string, count, attempts int, last, now time.Time)
 	}
 	return attempts >= max(2, count) && (last.IsZero() || now.Sub(last) >= time.Minute)
 }
+
+// Keep a generous cold-start budget. After a successful connection the
+// last verified HTTPS round trip gives us a bound for detecting a silent
+// carrier. Reopen the budget after a full pass or on a slow network.
+func verificationBudget(lastRTT time.Duration, changes, count int) time.Duration {
+	const full = 7 * time.Second
+	if lastRTT <= 0 || changes >= max(2, count) {
+		return full
+	}
+	return min(full, max(2500*time.Millisecond, 4*lastRTT))
+}
+
+func nextHealthCheck(failures int) time.Duration {
+	if failures > 0 {
+		return 250 * time.Millisecond
+	}
+	return 5 * time.Second
+}
