@@ -32,12 +32,25 @@ Only the proxy may reach gunicorn. Keep proxy access logs off for this host to
 avoid logging accidental tokens pasted into a URL. The app itself rejects all
 query strings and never logs enrollment bodies or returned keys.
 
-The process needs group access only to
-`/run/evgenium-wireguard/enroll.sock` (restricted to `wireguard-enroll`). It must
-not receive access to the administrative issuer socket, owner panel config,
-account database, CA or server private key. No owner password/TOTP is required
-by this public application, because the high entropy client token authorizes
-only device enrollment within its own account.
+The portal uses restricted local services for WireGuard, billing and live support.
+Keep the administrative issuer socket, owner panel configuration, account database
+and signing keys private. No owner password or authenticator code belongs on this service.
+
+## Android 0.3.x enrollment fallback
+
+Install the public certificate from `android/overlay/assets/evgenium-ca.pem` as
+`/etc/evgenium-connect/ikev2-ca.pem` with read access for the portal worker.
+The worker uses HTTPS to the existing enrollment listener on this host at
+`195.209.211.163:8443`. TLS verifies the pinned CA and the address. Keep the
+listener reachable locally. No redirect, data-dependent destination or privileged
+socket access is needed.
+
+After a portal session and CSRF check, the two POST routes `/api/ikev2/enroll`
+and `/api/ikev2/device` accept only the standard Android fields. The issuer
+continues to check account access, token, device binding and certificate requests.
+The client retains its private key. The portal filters the reply and never caches it.
+Deploy the CA first, then reload the portal workers. Check the routes with the
+Android bootstrap tests in `tests/test_android_bootstrap.py`.
 
 ```sh
 gunicorn --bind 127.0.0.1:9082 --workers 2 --threads 2 --timeout 30 wsgi:app

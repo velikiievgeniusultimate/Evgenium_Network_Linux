@@ -3,6 +3,8 @@ from contextlib import contextmanager
 import base64
 import hashlib
 import hmac
+import http.client
+import ssl
 import ipaddress
 import json
 import os
@@ -149,6 +151,49 @@ def safe_billing(raw):
     }
 
 
+def ikev2_request(action, body):
+    """Reuse the pinned, token-authenticated service on this host. Never expose the admin socket."""
+    if action not in ('enroll', 'device'):
+        raise ValueError('action')
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cafile='/etc/evgenium-connect/ikev2-ca.pem')
+    conn = http.client.HTTPSConnection('195.209.211.163', 8443, timeout=7, context=ctx)
+    try:
+        conn.request('POST', '/' + action, json.dumps(body, separators=(',', ':')).encode(),
+                     {'Content-Type': 'application/json', 'Connection': 'close'})
+        response = conn.getresponse()
+        if response.status in (401, 403):
+            raise PermissionError('denied')
+        if response.status != 200:
+            raise OSError('issuer')
+        raw = response.read(20001)
+        if len(raw) > 20000:
+            raise ValueError('size')
+        return json.loads(raw)
+    finally:
+        conn.close()
+
+
+def ikev2_reply(action, result):
+    if not isinstance(result, dict) or result.get('ok') is not True:
+        raise ValueError('issuer')
+    if action == 'device':
+        d = result['device']
+        if not isinstance(d['name'], str) or type(d['number']) is not int:
+            raise ValueError('device')
+        return dict(ok=True, device=dict(name=d['name'], number=d['number']))
+    profile = result['profile']
+    if (profile['schema'] != 1 or profile['server'] != '195.209.211.163'
+            or not re.fullmatch('device-[0-9a-f]{24}', profile['identity'])
+            or not re.fullmatch('[0-9a-f]{24}', profile['account'])
+            or not isinstance(profile['device_name'], str) or type(profile['device_number']) is not int
+            or any(not re.fullmatch(r'-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*',
+                                    profile[field]) for field in ('certificate', 'ca'))):
+        raise ValueError('profile')
+    return dict(ok=True, profile={k: profile[k] for k in (
+        'schema', 'server', 'identity', 'account', 'device_name', 'device_number', 'certificate', 'ca')})
+
+
 def create_app(config=None, issuer_call=None):
     cfg = config or json.loads(Path(os.environ.get('EVG_CONNECT_CONFIG', '/etc/evgenium-connect/config.json')).read_text())
     app = Flask(__name__, root_path=str(Path(__file__).resolve().parent))
@@ -264,6 +309,30 @@ def create_app(config=None, issuer_call=None):
             g.set_cookie = sid
             return jsonify(csrf=csrf)
         return jsonify(csrf=g.session['csrf'])
+
+    @app.post('/api/ikev2/enroll', defaults={'action': 'enroll'})
+    @app.post('/api/ikev2/device', defaults={'action': 'device'})
+    def android_ikev2(action):
+        limited('ikev2-' + action, 30, 900, 300)
+        body = request.get_json(silent=True)
+        field = 'csr' if action == 'enroll' else 'name'
+        if (not isinstance(body, dict) or set(body) != {'token', 'device', field}
+                or not isinstance(body['token'], str) or not TOKEN.fullmatch(body['token'])
+                or not isinstance(body['device'], str) or not DEVICE.fullmatch(body['device'])
+                or not isinstance(body[field], str)):
+            abort(400)
+        if action == 'enroll':
+            if not re.fullmatch(r'-----BEGIN CERTIFICATE REQUEST-----[A-Za-z0-9+/=\r\n]{100,1900}'
+                                r'-----END CERTIFICATE REQUEST-----\s*', body['csr']):
+                abort(400)
+        elif not 1 <= len(body['name'].strip()) <= 64 or not body['name'].isprintable():
+            abort(400)
+        try:
+            return jsonify(ikev2_reply(action, ikev2_request(action, body)))
+        except PermissionError:
+            abort(403)
+        except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
+            abort(503)
 
     @app.post('/api/enroll')
     def enroll():
