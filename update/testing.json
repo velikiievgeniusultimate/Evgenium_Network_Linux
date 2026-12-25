@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "channel": "testing",
-  "version": "0.7.2",
-  "url": "https://raw.githubusercontent.com/velikiievgeniusultimate/Evgenium_Network_Linux/main/dist/vpn-manager-0.7.2.tar.gz",
-  "sha256": "c15150ab625238e602eba12d002a72d5fe444bcdefb72079d1f6d2e0e1c7b6f4",
-  "released_at": "2026-12-09T22:24:03Z",
+  "version": "0.7.3",
+  "url": "https://raw.githubusercontent.com/velikiievgeniusultimate/Evgenium_Network_Linux/main/dist/vpn-manager-0.7.3.tar.gz",
+  "sha256": "79b24c24cfb9c9961730efd2162ba8d13267f789c59aa4560df759891cc4652d",
+  "released_at": "2026-12-25T16:42:03Z",
   "min_updater_version": "0.2.0",
   "xray_version": "26.7.28"
 }

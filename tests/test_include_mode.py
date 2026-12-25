@@ -72,6 +72,7 @@ class IncludeModeTests(unittest.TestCase):
                          'configure_system_dns', 'clear_dns_mappings', 'stop_candidate'):
                 stack.enter_context(patch.object(tunnel, name))
             start = stack.enter_context(patch.object(tunnel, 'start_candidate'))
+            start.return_value.poll.return_value = None
             tunnel.worker_once()
             start.assert_called_once()
 

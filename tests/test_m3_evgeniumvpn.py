@@ -193,99 +193,14 @@ class M3F6DistroAndTunnelTests(unittest.TestCase):
                 vpn_tunnel.ensure_evgt_binary()
             self.assertEqual(fetch_ssl.call_count, 1)
 
-    def test_evgt_rs_carrier_builder_and_graceful_fallback_when_absent(self):
-        cand_ee = next(c for c in vpn_tunnel.CANDIDATES if c["id"] == "ee-evgt-rs")
-        cand_ru = next(c for c in vpn_tunnel.CANDIDATES if c["id"] == "ee-evgt-ru-rs")
-        self.assertEqual(cand_ee["address"], "38.180.164.67")
-        self.assertEqual(cand_ee["identity"], "38.180.164.67")
-        self.assertEqual(cand_ee.get("transport_address"), "38.180.164.67")
-        self.assertEqual(cand_ru["address"], vpn_tunnel.SERVER)
-        self.assertEqual(cand_ru["identity"], vpn_tunnel.SERVER)
-        self.assertEqual(cand_ru.get("transport_address"), vpn_tunnel.SERVER)
-
-        with tempfile.TemporaryDirectory() as td, patch.object(vpn_tunnel, "ROOT", Path(td)):
-            cmd_ee = vpn_tunnel.build_evgt_rs_carrier(Path("/opt/vpn-manager/bin/evgenium-tunnel-rs"), cand_ee)
-            self.assertEqual(
-                cmd_ee,
-                [
-                    "/opt/vpn-manager/bin/evgenium-tunnel-rs",
-                    "--mode",
-                    "client",
-                    "--listen",
-                    "127.0.0.1:24573",
-                    "--remote",
-                    "38.180.164.67:24582",
-                    "--cert",
-                    str(Path(td) / "client.pem"),
-                    "--key",
-                    str(Path(td) / "client-key.pem"),
-                    "--ca",
-                    str(Path(td) / "ca.pem"),
-                    "--server-name",
-                    "38.180.164.67",
-                ],
-            )
-            cmd_ru = vpn_tunnel.build_evgt_rs_carrier(Path("/opt/vpn-manager/bin/evgenium-tunnel-rs"), cand_ru)
-            self.assertEqual(
-                cmd_ru,
-                [
-                    "/opt/vpn-manager/bin/evgenium-tunnel-rs",
-                    "--mode",
-                    "client",
-                    "--listen",
-                    "127.0.0.1:24573",
-                    "--remote",
-                    f"{vpn_tunnel.SERVER}:24583",
-                    "--cert",
-                    str(Path(td) / "client.pem"),
-                    "--key",
-                    str(Path(td) / "client-key.pem"),
-                    "--ca",
-                    str(Path(td) / "ca.pem"),
-                    "--server-name",
-                    vpn_tunnel.SERVER,
-                ],
-            )
-            with patch.object(vpn_tunnel, "find_evgt_rs_binary", return_value=None), patch.object(
-                vpn_tunnel, "setup_network"
-            ), patch.object(vpn_tunnel, "daemon_configs"):
-                with self.assertRaisesRegex(RuntimeError, "^evgt_rs_unavailable$"):
-                    vpn_tunnel.start_candidate(cand_ru, "device-test")
-
-            for cand in (cand_ee, cand_ru):
-                nft_payloads = []
-                fake_proc = MagicMock()
-                fake_proc.poll.return_value = None
-
-                def fake_inside(args, check=True, data=None, **kwargs):
-                    if args[:2] == ["ss", "-anu"]:
-                        return subprocess.CompletedProcess(args, 0, "127.0.0.1:24573", "")
-                    if args[:2] == ["nft", "-f"]:
-                        nft_payloads.append(data)
-                        return subprocess.CompletedProcess(args, 0, "", "")
-                    return subprocess.CompletedProcess(args, 0, "", "")
-
-                with self.subTest(cand_id=cand["id"]), patch.object(
-                    vpn_tunnel, "find_evgt_rs_binary", return_value=Path("/opt/vpn-manager/bin/evgenium-tunnel-rs")
-                ), patch.object(vpn_tunnel, "setup_network"), patch.object(
-                    vpn_tunnel, "daemon_configs"
-                ), patch.object(vpn_tunnel.subprocess, "Popen", return_value=fake_proc), patch.object(
-                    vpn_tunnel, "inside", side_effect=fake_inside
-                ), patch.object(vpn_tunnel, "start_daemon", return_value=MagicMock()), patch.object(
-                    vpn_tunnel, "initiate_ike"
-                ), patch.object(vpn_tunnel, "installed", return_value=True), patch.object(
-                    vpn_tunnel, "prepare_data_plane"
-                ), patch.object(vpn_tunnel, "egress_health", return_value=True):
-                    vpn_tunnel.start_candidate(cand, "device-test")
-                self.assertTrue(nft_payloads)
-                self.assertIn(
-                    f"ip daddr {cand['address']} udp dport {cand['port']} redirect to :24573",
-                    nft_payloads[0],
-                )
-
+    def test_retired_carriers_are_not_advertised_or_allowed(self):
+        self.assertEqual({c["id"] for c in vpn_tunnel.CANDIDATES},
+                         {"ru-udp", "ee-tls", "ee-evgt", "ee-evgt-ru"})
         rules = vpn_tunnel.full_firewall()
-        self.assertIn("24582", rules)
-        self.assertIn("24583", rules)
+        for port in ("24582", "24583"):
+            self.assertNotIn(port, rules)
+        for port in ("24571", "24578", "24579"):
+            self.assertIn(port, rules)
 
 
 class M3F7UpdateChannelsAndGuardsTests(unittest.TestCase):

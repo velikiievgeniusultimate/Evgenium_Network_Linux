@@ -4,6 +4,16 @@ from unittest.mock import Mock,patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 import vpn_tunnel as t
 class HealthResilience(unittest.TestCase):
+ def test_slow_primary_is_overlapped_and_wrong_exit_still_wins(self):
+  import threading
+  started=threading.Event()
+  def get(args,**kwargs):
+   if '1.1.1.1' in args[-1]:
+    self.assertTrue(started.wait(2))
+    return self.response('ip=192.0.2.1')
+   started.set()
+   return self.response('38.180.164.67')
+  with patch.object(t,'inside',side_effect=get):self.assertFalse(t.egress_health())
  def setUp(self):t._egress_preferred=0
  def response(self,body,code=0):return subprocess.CompletedProcess([],code,body,'')
  def test_provider_outage_uses_independent_fallback_then_sticks(self):

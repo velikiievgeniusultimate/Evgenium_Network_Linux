@@ -1,20 +1,27 @@
 """A measured, persistent order; transient failures never disqualify a route."""
 import json,math,os,time
 from pathlib import Path
+RETIRED_ROUTES=frozenset(('ee-evgt-rs','ee-evgt-ru-rs'))
 class Ranking:
  def __init__(self,path,ids):self.path=Path(path);self.ids=tuple(ids);self.data=None
  def load(self):
   try:
    value=json.loads(self.path.read_text())
    if not isinstance(value,dict):return False
-   if value.get('schema')!=2 or set(value.get('entries',{}))!=set(self.ids):return False
-   if sorted(value.get('order',[]))!=sorted(self.ids):return False
+   if value.get('schema')!=2 or not isinstance(value.get('entries'),dict):return False
+   previous=set(value['entries'])
+   if not isinstance(value.get('order'),list) or sorted(value['order'])!=sorted(previous):return False
+   removed=previous-set(self.ids)
+   if not set(self.ids)<=previous or not removed<=RETIRED_ROUTES:return False
+   if removed:
+    value['order']=[i for i in value['order'] if i not in removed]
+    value['entries']={i:value['entries'][i] for i in value['order']}
    for e in value['entries'].values():
     if not isinstance(e,dict):return False
     for key in ('score','download_mbps','upload_mbps','latency_ms'):
      v=e.get(key,0)
      if type(v) not in (int,float) or not math.isfinite(v) or v<0:return False
-   self.data=value;return True
+   self.data=value;self.migrated=bool(removed);return True
   except (OSError,ValueError,TypeError,AttributeError):return False
  def save(self):
   self.path.parent.mkdir(parents=True,exist_ok=True)

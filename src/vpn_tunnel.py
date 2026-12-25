@@ -1,4 +1,5 @@
 """Token IKEv2 client: isolated transport and guarded full-device Estonia egress."""
+import concurrent.futures
 import contextlib
 import errno
 import fcntl
@@ -80,8 +81,6 @@ CANDIDATES = (
  {'id':'ee-tls','address':'38.180.164.67','identity':'38.180.164.67','port':443,'tls':True,'label':'Эстония через TLS'},
  {'id':'ee-evgt','address':'38.180.164.67','identity':'38.180.164.67','port':443,'tls':False,'evgt':True,'label':'Эстония через EvgeniumTunnel'},
  {'id':'ee-evgt-ru','address':'38.180.164.67','identity':'38.180.164.67','port':443,'tls':False,'evgt':True,'transport_address':SERVER,'transport_port':24579,'label':'EvgeniumTunnel · HSVDS → Эстония'},
- {'id':'ee-evgt-rs','address':'38.180.164.67','identity':'38.180.164.67','port':443,'tls':False,'evgt_rs':True,'transport_address':'38.180.164.67','transport_port':24582,'label':'EvgeniumTunnel-RS · Эстония'},
- {'id':'ee-evgt-ru-rs','address':SERVER,'identity':SERVER,'port':443,'tls':False,'evgt_rs':True,'transport_address':SERVER,'transport_port':24583,'label':'EvgeniumTunnel-RS · HSVDS → Эстония'},
 )
 ACTIVE = CANDIDATES[0]
 rank_api = None
@@ -127,35 +126,6 @@ _OFFICIAL_ARCH_REPOS = frozenset({
     'core-testing','extra-testing','multilib-testing','community-testing',
     'core-staging','extra-staging','multilib-staging','testing','staging','alarm',
 })
-
-
-def find_evgt_rs_binary():
-    for candidate in (
-        Path('/opt/vpn-manager/bin/evgenium-tunnel-rs'),
-        Path('/usr/local/bin/evgenium-tunnel-rs'),
-        ROOT / 'evgenium-tunnel-rs',
-    ):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
-    found = shutil.which('evgenium-tunnel-rs')
-    return Path(found) if found else None
-
-
-def build_evgt_rs_carrier(binary, candidate):
-    remote_host = candidate.get('transport_address', candidate['address'])
-    remote_port = candidate.get('transport_port', 24582)
-    server_name = candidate.get('server_name') or candidate.get('identity')
-    cmd = [
-        str(binary), '--mode', 'client',
-        '--listen', '127.0.0.1:24573',
-        '--remote', f'{remote_host}:{remote_port}',
-        '--cert', str(ROOT / 'client.pem'),
-        '--key', str(ROOT / 'client-key.pem'),
-        '--ca', str(ROOT / 'ca.pem'),
-    ]
-    if server_name:
-        cmd.extend(['--server-name', server_name])
-    return cmd
 
 
 def ensure_evgt_binary():
@@ -312,8 +282,8 @@ def full_firewall():
  chain forward {{ type filter hook forward priority -30; policy drop;
   iifname "{HOST}" ip saddr {CLIENT} ip daddr {{ {SERVER} }} udp dport {IKE_PORT} accept
   iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 udp dport 443 accept
-  iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
-  iifname "{HOST}" ip saddr {CLIENT} ip daddr 195.209.211.163 tcp dport {{ 24579, 24583 }} accept
+  iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 tcp dport {{ 24571, 24578 }} accept
+  iifname "{HOST}" ip saddr {CLIENT} ip daddr 195.209.211.163 tcp dport 24579 accept
   iifname "{HOST}" ip saddr {CLIENT} ip daddr {{ {SERVER} }} tcp dport 8443 accept
   oifname "{HOST}" ip daddr {CLIENT} ct state established,related accept
   meta nfproto ipv4 oifname "{FULL_HOST}" accept
@@ -378,8 +348,8 @@ table netdev evn_full_wire {{
  chain egress {{ type filter hook egress device "{PEER}" priority 0; policy drop;
   ether type arp accept
   ip daddr {address} udp dport {ACTIVE['port']} accept
-  ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
-  ip daddr 195.209.211.163 tcp dport {{ 24579, 24583 }} accept
+  ip daddr 38.180.164.67 tcp dport {{ 24571, 24578 }} accept
+  ip daddr 195.209.211.163 tcp dport 24579 accept
   ip daddr {{ {', '.join(dict.fromkeys((SERVER, address)))} }} tcp dport 8443 accept
  }}
 }}'''
@@ -407,18 +377,36 @@ def parse_exit(body, trace):
 
 def probe_egress(run, order, proxy_args=()):
     """Return the first verified IP, including a wrong exit, and its probe index."""
-    for index in order:
+    def lookup(index):
         url = _EGRESS_PROBES[index]
         try:
             result = run(['curl','-4',*proxy_args,'--fail','--silent','--show-error',
                           '--connect-timeout','3','--max-time','5','--max-filesize','32768',url],timeout=7,check=False)
         except (OSError,subprocess.TimeoutExpired):
-            continue
+            return None, None
         if result.returncode != 0:
-            continue
+            return None, None
         observed = parse_exit(result.stdout, index == 0)
-        if observed is not None:
-            return observed, index
+        return (observed, index) if observed is not None else (None, None)
+
+    # Keep both requests inside the same guarded route. Join before namespace
+    # cleanup and reject conflicting results, even if the expected IP won.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        primary = pool.submit(lookup, order[0])
+        concurrent.futures.wait([primary], timeout=.35)
+        if primary.done() and primary.result()[0] is not None:
+            return primary.result()
+        second = pool.submit(lookup, order[1])
+        verified = None
+        for result in concurrent.futures.as_completed([primary, second]):
+            address, index = result.result()
+            if address is not None:
+                if address != '38.180.164.67':
+                    return address, index
+                if verified is None:
+                    verified = address, index
+        if verified:
+            return verified
     return None, None
 
 
@@ -1088,8 +1076,8 @@ def host_rules(iface, previous_forward=True):
   type filter hook forward priority -20; policy accept;
   iifname "{HOST}" ip daddr {{ {SERVER} }} udp dport {IKE_PORT} accept
   iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 udp dport 443 accept
-  iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
-  iifname "{HOST}" ip saddr {CLIENT} ip daddr 195.209.211.163 tcp dport {{ 24579, 24583 }} accept
+  iifname "{HOST}" ip saddr {CLIENT} ip daddr 38.180.164.67 tcp dport {{ 24571, 24578 }} accept
+  iifname "{HOST}" ip saddr {CLIENT} ip daddr 195.209.211.163 tcp dport 24579 accept
   iifname "{HOST}" ip daddr {{ {SERVER} }} tcp dport 8443 accept
   iifname "{HOST}" drop
   oifname "{HOST}" ip saddr {{ {SERVER}, 38.180.164.67 }} ct state established,related accept
@@ -1386,8 +1374,8 @@ secrets {{ private-client {{ file = {ROOT}/client-key.pem }} }}
   ip daddr 127.0.0.1 udp dport 24573 accept
   oifname "{FULL_PEER}" ip daddr 172.29.247.1 meta l4proto {{ tcp, udp }} th sport 53 accept
   ip daddr {address} udp dport {ACTIVE['port']} accept
-  ip daddr 38.180.164.67 tcp dport {{ 24571, 24578, 24582 }} accept
-  ip daddr 195.209.211.163 tcp dport {{ 24579, 24583 }} accept
+  ip daddr 38.180.164.67 tcp dport {{ 24571, 24578 }} accept
+  ip daddr 195.209.211.163 tcp dport 24579 accept
   meta skuid 0 ip daddr {{ {', '.join(dict.fromkeys((SERVER, address)))} }} tcp dport 8443 accept
   meta nfproto ipv4 ipsec out reqid {REQID} accept
  }}
@@ -1662,6 +1650,43 @@ def recovery_route(rank,current,selected,panic=False):
     return current
 
 
+# Runs as an isolated interpreter in the existing network namespace. Only the
+# fixed VPN ingress sockets are opened. No identity, payload or user DNS.
+_CHECK_INGRESS = """
+import concurrent.futures, json, socket, sys
+def ready(endpoint):
+    name, host, port = endpoint
+    try:
+        with socket.create_connection((host, port), timeout=.65):
+            return name
+    except OSError:
+        return None
+with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+    print(json.dumps(list(pool.map(ready, json.load(sys.stdin)))))
+"""
+
+
+def recovery_order(rank, current):
+    """One temporary rotation. Unanswered probes never exclude a route."""
+    saved = rank.candidates()
+    start = saved.index(current)+1
+    others = saved[start:] + saved[:start-1]
+    endpoints = [(c['id'], c.get('transport_address', c['address']),
+                  c.get('transport_port', 24571 if c['tls'] else 24578))
+                 for c in CANDIDATES if c['id'] in others and (c['tls'] or c.get('evgt'))]
+    if len(others) > 1 and endpoints and not STOP:
+        try:
+            reply = inside([sys.executable, '-I', '-c', _CHECK_INGRESS],
+                           data=json.dumps(endpoints), timeout=1.2)
+            ready = set(json.loads(reply.stdout))
+            # Native UDP cannot be assessed by a TCP handshake.
+            if ready - {None}:
+                others.sort(key=lambda i: i != 'ru-udp' and i not in ready)
+        except (OSError, ValueError, RuntimeError, TypeError, subprocess.TimeoutExpired):
+            pass
+    return others + [current]
+
+
 def connect(token='', repair=False, restart=False):
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     if token:
@@ -1749,18 +1774,14 @@ def prepare_data_plane(address):
     start_namespace_dns()
 
 
-def start_candidate(candidate,identity):
+def start_candidate(candidate,identity,*,handshake_timeout=35):
     global ACTIVE,TLS_PROCESS
     ACTIVE=candidate
     write(ROOT/'active-path.json',json.dumps({'id':candidate['id']}))
     setup_network()
     daemon_configs(identity,candidate['address'])
-    if candidate['tls'] or candidate.get('evgt') or candidate.get('evgt_rs'):
-        if candidate.get('evgt_rs'):
-            binary=find_evgt_rs_binary()
-            if binary is None:raise RuntimeError('evgt_rs_unavailable')
-            carrier=build_evgt_rs_carrier(binary,candidate)
-        elif candidate.get('evgt'):
+    if candidate['tls'] or candidate.get('evgt'):
+        if candidate.get('evgt'):
             binary=ensure_evgt_binary()
             carrier=[str(binary),'-mode','client','-server',candidate.get('transport_address',candidate['address'])+':'+str(candidate.get('transport_port',24578)),'-server-name',candidate['identity'],
                      '-udp-listen','127.0.0.1:24573','-udp-peer',CLIENT+':4500',
@@ -1768,7 +1789,7 @@ def start_candidate(candidate,identity):
         else:carrier=['/usr/local/sbin/vpnctl','internal-tls-client']
         TLS_PROCESS=subprocess.Popen(['ip','netns','exec',NS,*carrier],
                                      stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                                     stderr=None if (candidate.get('evgt') or candidate.get('evgt_rs')) else subprocess.DEVNULL)
+                                     stderr=None if candidate.get('evgt') else subprocess.DEVNULL)
         for _ in range(50):
             if STOP:raise RuntimeError('cancelled')
             if TLS_PROCESS.poll() is not None:raise RuntimeError('tls_carrier_stopped')
@@ -1779,7 +1800,7 @@ def start_candidate(candidate,identity):
     env={**os.environ,'STRONGSWAN_CONF':str(ROOT/'strongswan.conf')};env.pop('NOTIFY_SOCKET',None)
     daemon=start_daemon(env)
     try:
-        initiate_ike()
+        initiate_ike(timeout=handshake_timeout)
         if STOP:raise RuntimeError('cancelled')
         if not installed():raise RuntimeError('handshake_failed')
         prepare_data_plane(candidate['address'])
@@ -1853,6 +1874,8 @@ def worker_once():
         sync_device_name()
         cleanup()
         loaded=rank.load()
+        if loaded and rank.migrated:
+            rank.save()
         selected=selected_route()
         rebuild=(ROOT/'recalibrate').exists() or (selected=='auto' and not loaded)
         if not loaded:rank.bootstrap()
@@ -1862,7 +1885,7 @@ def worker_once():
                 if STOP:return
                 stage('ranking','Проверяю маршрут: '+candidate['label'],10+int(i*60/len(CANDIDATES)),active=False,path=candidate['id'])
                 try:
-                    daemon=start_candidate(candidate,identity)
+                    daemon=start_candidate(candidate,identity,handshake_timeout=8)
                     try:
                         integrity=download(1048576)['integrity']
                     except RuntimeError as error:
@@ -1880,19 +1903,26 @@ def worker_once():
             (ROOT/'recalibrate').unlink(missing_ok=True)
         candidates={x['id']:x for x in CANDIDATES}
         current=selected if selected!='auto' else next(iter(rank.candidates()),None)
+        pending=[]
+        missed=0
         while current and not STOP:
             candidate=candidates[current]
             try:
                 stage('handshake','Подключаю: '+candidate['label'],75,active=False,path=current)
-                daemon=start_candidate(candidate,identity)
+                quick=(selected=='auto' or panic_enabled()) and len(candidates)>1 and missed<len(candidates)
+                daemon=start_candidate(candidate,identity,handshake_timeout=7 if quick else 35)
                 stage('routing','Подключаю трафик к проверенному маршруту.',92)
                 dns_warning = activate_full(candidate['address'])
                 stage('connected',connected_message(candidate['label'], dns_warning),100,active=True,path=current,
                       metrics=rank.data['entries'][current],since=int(time.time()),error_code='')
-                failures=0;slow=0;last_traffic=traffic_total();next_speed=time.monotonic()+600+secrets.randbelow(60);next_egress=time.monotonic()+20
+                pending.clear()
+                missed=0
+                failures=0;slow=0;last_traffic=traffic_total();next_speed=time.monotonic()+600+secrets.randbelow(60);next_egress=time.monotonic()+10
                 while not STOP:
-                    for _ in range(20 if panic_enabled() else 50):
+                    for _ in range(3 if failures else (20 if panic_enabled() else 30)):
                         if STOP:break
+                        if daemon.poll() is not None or (TLS_PROCESS is not None and TLS_PROCESS.poll() is not None):
+                            raise RuntimeError('carrier_stopped')
                         time.sleep(.1)
                     if STOP:break
                     try:
@@ -1904,12 +1934,12 @@ def worker_once():
                         check_egress=bool(failures or now>=next_egress)
                         healthy=path_healthy(daemon,check_egress=check_egress)
                         if healthy and check_egress:
-                            next_egress=now+20
+                            next_egress=now+10
                         if healthy:
                             dns_warning = check_system_dns()
                     except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired):healthy=False
                     failures=0 if healthy else failures+1
-                    if failures>=3:raise RuntimeError('path_health_failed')
+                    if failures>=2:raise RuntimeError('path_health_failed')
                     if not healthy:
                         stage('checking','Ответ задерживается. Проверяю текущий маршрут.',90,active=False)
                         continue
@@ -1938,11 +1968,18 @@ def worker_once():
                         try:offline=operstate.exists() and operstate.read_text().strip()=='down'
                         except OSError:offline=False
                 except (OSError,RuntimeError):offline=True
-                if not offline:
-                    current=recovery_route(rank,current,selected,panic_enabled())
+                rotating=selected=='auto' or panic_enabled()
+                if offline:
+                    pending.clear()
+                    missed=0
+                elif rotating:
+                    if not pending:
+                        pending=recovery_order(rank,current)
+                    current=pending.pop(0)
+                    missed+=1
                 stage('repairing','Связь потеряна. Переключаю защищённый маршрут.' if not offline else 'Ожидаю восстановления физической сети.',65,
                       active=False,error_code=reason)
-                recovery_pause((1 if not offline else 3) if panic_enabled() else (3 if not offline else 10))
+                recovery_pause(2 if offline else (.2 if rotating and pending else 3))
             finally:
                 stop_candidate(daemon);daemon=None
         if not STOP:
