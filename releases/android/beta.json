@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "channel": "stable",
-  "version": "0.3.1",
-  "version_name": "0.3.1",
-  "version_code": 24,
+  "version": "0.3.2",
+  "version_name": "0.3.2",
+  "version_code": 25,
   "min_sdk": 26,
   "size": 33231623,
-  "sha256": "c57db68963a99452c0e2abd736576ec35760d2ffc11533f7705bf290e52e5dc0",
-  "url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.3.1/Evgenium-Android-0.3.1.apk",
-  "sources": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.3.1/Evgenium-Android-0.3.1-sources.tar.gz"
+  "sha256": "610f2c85328516b4830f16e14966b1cef0afb858851b52f1c276d03a7ca8b5f6",
+  "url": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.3.2/Evgenium-Android-0.3.2.apk",
+  "sources": "https://github.com/velikiievgeniusultimate/Evgenium_Network_Linux/releases/download/android-v0.3.2/Evgenium-Android-0.3.2-sources.tar.gz"
 }

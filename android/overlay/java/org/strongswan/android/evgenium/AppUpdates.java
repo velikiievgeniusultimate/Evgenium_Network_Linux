@@ -58,6 +58,34 @@ final class AppUpdates {
     return Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES
                                        : PackageManager.GET_SIGNATURES;
   }
+  private static JSONObject channelManifest(String url, String channel) throws Exception {
+    HttpURLConnection conn = open(url, 5500);
+    try (InputStream in = conn.getInputStream()) {
+      JSONObject m = new JSONObject(new String(Credentials.read(in, 16384), StandardCharsets.UTF_8));
+      if (!channel.equals(m.getString("channel")) || m.getLong("version_code") < 1
+          || !m.getString("sha256").matches("[a-f0-9]{64}")) throw new IOException("update_manifest");
+      return m;
+    } finally { conn.disconnect(); }
+  }
+  static boolean hasExperiment(JSONObject offered) throws Exception {
+    JSONObject stable = channelManifest(STABLE_MANIFEST, UpdatePolicy.CHANNEL_STABLE);
+    if (!UpdatePolicy.CHANNEL_EXPERIMENTAL.equals(offered.getString("channel"))
+        || !offered.getString("sha256").matches("[a-f0-9]{64}"))
+      throw new IOException("update_manifest");
+    return UpdatePolicy.hasExperimental(stable.getLong("version_code"), stable.getString("sha256"),
+        offered.getLong("version_code"), offered.getString("sha256"));
+  }
+  static void inspectExperiment(Activity activity, java.util.function.Consumer<Boolean> result) {
+    new Thread(() -> {
+      try {
+        boolean available = hasExperiment(channelManifest(EXPERIMENTAL_MANIFEST,
+            UpdatePolicy.CHANNEL_EXPERIMENTAL));
+        activity.runOnUiThread(() -> result.accept(available));
+      } catch (Exception offline) {
+        activity.runOnUiThread(() -> result.accept(null));
+      }
+    }, "evg-update-channel").start();
+  }
   static void check(Activity a) {
     check(a, UpdatePolicy.CHANNEL_STABLE);
   }
@@ -84,6 +112,10 @@ final class AppUpdates {
         }
         PackageInfo installed = a.getPackageManager().getPackageInfo(a.getPackageName(), flags());
         long offered = manifest.getLong("version_code");
+        if (UpdatePolicy.CHANNEL_EXPERIMENTAL.equals(safeChannel) && !hasExperiment(manifest)) {
+          status = UpdatePolicy.NO_EXPERIMENTAL;
+          return;
+        }
         if (UpdatePolicy.isDowngrade(installed.versionCode, offered)) {
           status = "Установлена более новая версия";
           return;

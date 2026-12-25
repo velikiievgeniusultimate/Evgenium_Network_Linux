@@ -1005,7 +1005,10 @@ public class HomeActivity extends Activity {
       if (Engine.working() || DiagnosticReports.sending)
         return;
       if (DiagnosticReports.pendingUpload(this))
-        DiagnosticReports.send(this);
+        new AlertDialog.Builder(this).setTitle("Повторить отправку отчёта?")
+            .setMessage("Если основной сервер недоступен, отправим сохранённый отчёт на StarFive напрямую по HTTPS. Оба сервера проверяют сертификат устройства. Токен и закрытый ключ остаются на телефоне.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Отправить", (dialog, which) -> DiagnosticReports.send(this)).show();
       else
         confirmTests(true);
     });
@@ -1035,16 +1038,34 @@ public class HomeActivity extends Activity {
   }
   private void showUpdateChannelDialog() {
     if (AppUpdates.busy.get()) return;
-    String[] labels = {
-        UpdatePolicy.channelLabel(UpdatePolicy.CHANNEL_STABLE) + " (stable)",
-        UpdatePolicy.channelLabel(UpdatePolicy.CHANNEL_EXPERIMENTAL) + " (experimental)"
+    String[] labels = {UpdatePolicy.channelLabel(UpdatePolicy.CHANNEL_STABLE),
+        "Проверяю экспериментальную версию…"};
+    final boolean[] available = {false};
+    android.widget.ArrayAdapter<String> rows = new android.widget.ArrayAdapter<String>(
+        this, android.R.layout.simple_list_item_1, labels) {
+      @Override public boolean areAllItemsEnabled() { return false; }
+      @Override public boolean isEnabled(int index) { return index == 0 || available[0]; }
+      @Override public android.view.View getView(int index, android.view.View view, android.view.ViewGroup parent) {
+        android.view.View row = super.getView(index, view, parent);
+        row.setAlpha(isEnabled(index) ? 1f : .65f);
+        return row;
+      }
     };
-    new AlertDialog.Builder(this)
+    AlertDialog dialog = new AlertDialog.Builder(this)
         .setTitle("Канал обновлений")
-        .setItems(labels, (d, which) -> AppUpdates.check(this,
-            which == 1 ? UpdatePolicy.CHANNEL_EXPERIMENTAL : UpdatePolicy.CHANNEL_STABLE))
-        .setNegativeButton("Отмена", null)
-        .show();
+        .setAdapter(rows, (d, which) -> {
+          if (which == 0 || available[0]) AppUpdates.check(this,
+              which == 1 ? UpdatePolicy.CHANNEL_EXPERIMENTAL : UpdatePolicy.CHANNEL_STABLE);
+        })
+        .setNegativeButton("Отмена", null).show();
+    AppUpdates.inspectExperiment(this, offered -> {
+      if (!dialog.isShowing() || isFinishing() || isDestroyed()) return;
+      available[0] = !Boolean.FALSE.equals(offered);
+      labels[1] = offered == null ? "Проверить экспериментальную версию"
+          : offered ? UpdatePolicy.channelLabel(UpdatePolicy.CHANNEL_EXPERIMENTAL)
+                    : UpdatePolicy.NO_EXPERIMENTAL;
+      rows.notifyDataSetChanged();
+    });
   }
   private void exportReleaseToken() {
     try {
@@ -1084,10 +1105,11 @@ public class HomeActivity extends Activity {
             + "возможны паузы связи. Расход — около 80 МБ, при повторах больше."
             + (diagnostic ? "\n\nПосле проверки автоматически отправим модель и версию Android, "
                         + "результаты скорости, DNS и пакетных проб, задержки, события VPN и "
-                          + "технические счётчики. Сервер свяжет "
-                        + "отчёт "
-                        + "с сертификатом устройства. Токены, ключи, содержимое трафика и история "
-                        + "посещений не передаются."
+                          + "технические счётчики. Если основной сервер не ответит, отправим отчёт "
+                        + "на StarFive напрямую по HTTPS, в том числе без VPN. Для проверки используем "
+                        + "публичный сертификат устройства. Если он истёк, проверим, есть ли уже выданная "
+                        + "замена. Храним отчёт до 7 дней. Токен, закрытые ключи и история посещений "
+                        + "не передаются."
                           : ""))
         .setNegativeButton("Отмена", null)
         .setPositiveButton(diagnostic ? "Проверить и отправить" : "Начать",
@@ -1118,6 +1140,7 @@ public class HomeActivity extends Activity {
         enrollmentMessage = "Токен подтверждён";
       } catch (Exception e) {
         android.util.Log.w("Evgenium", "enrollment_failed_" + e.getClass().getSimpleName());
+        Credentials.renewalOutcome = Credentials.failureKind(e);
         enrollmentMessage = describeEnrollError(e)
             + (hadAccess ? " Предыдущий доступ сохранён." : "");
       } finally {
@@ -1128,6 +1151,8 @@ public class HomeActivity extends Activity {
   }
   private static String describeEnrollError(Exception e) {
     String msg = e.getMessage() == null ? "" : e.getMessage();
+    if (e instanceof java.security.cert.CertificateException)
+      return UserMessages.connection(e.getClass().getSimpleName());
     if ("enrollment_rejected".equals(msg) || "bootstrap_rejected".equals(msg)
         || "HTTP_401".equals(msg) || "HTTP_403".equals(msg))
       return "Токен отклонён сервером. Проверьте правильность токена.";

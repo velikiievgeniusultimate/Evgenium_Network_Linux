@@ -15,6 +15,10 @@ final class UpdatePolicy {
       + "Evgenium_Network_Linux/main/releases/android/stable.json";
   static final String EXPERIMENTAL_MANIFEST = "https://raw.githubusercontent.com/velikiievgeniusultimate/"
       + "Evgenium_Network_Linux/main/releases/android/experimental.json";
+  static final String NO_EXPERIMENTAL = "Экспериментальной версии нет";
+  static boolean hasExperimental(long stable, String stableHash, long test, String testHash) {
+    return test > stable && !stableHash.equalsIgnoreCase(testHash);
+  }
   static String normalizeChannel(String channel) {
     if (channel != null && CHANNEL_EXPERIMENTAL.equalsIgnoreCase(channel.trim()))
       return CHANNEL_EXPERIMENTAL;

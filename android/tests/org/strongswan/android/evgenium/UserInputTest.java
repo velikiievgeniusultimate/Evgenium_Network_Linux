@@ -13,7 +13,10 @@ public class UserInputTest {
       assertFalse(message.contains("восстановление"));
       assertFalse(message.contains("запустите"));
     }
-    assertTrue(UserMessages.connection("CertificateExpiredException").contains("дату"));
+    assertTrue(UserMessages.connection("CertificateExpiredException").contains("истёк"));
+    assertTrue(UserMessages.connection("CertificateNotYetValidException").contains("дату"));
+    assertFalse(UserMessages.connection("renewal_failed_timeout").contains("дату"));
+    assertTrue(UserMessages.connection("renewal_failed_auth").contains("продление"));
     assertTrue(UserMessages.connection("UnknownHostException").contains("имени"));
     assertFalse(UserMessages.connection("EVN1-secret").contains("EVN1"));
     assertFalse(UserMessages.connection(null).isEmpty());

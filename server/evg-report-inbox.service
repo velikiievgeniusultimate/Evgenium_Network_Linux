@@ -1,0 +1,37 @@
+[Unit]
+Description=Evgenium Android diagnostic inbox on loopback
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+LoadCredential=renewed:/opt/evg-report-inbox/renewed
+LoadCredential=operator:/etc/evg-report-inbox/operator
+RuntimeDirectory=evg-report-inbox
+RuntimeDirectoryMode=0700
+StateDirectory=evg-report-inbox
+StateDirectoryMode=0700
+WorkingDirectory=/opt/evg-report-inbox
+ExecStart=/usr/bin/python3 -EsB /opt/evg-report-inbox/standby_reports.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+MemoryMax=128M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target

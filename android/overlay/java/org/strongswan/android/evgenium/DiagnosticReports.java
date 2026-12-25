@@ -25,7 +25,7 @@ public final class DiagnosticReports {
   public static boolean exists(Context c) {
     return file(c).isFile();
   }
-  public static JSONObject preview(Context c) throws Exception {
+  public static synchronized JSONObject preview(Context c) throws Exception {
     try (InputStream in = new AtomicFile(file(c)).openRead()) {
       return new JSONObject(new String(Credentials.read(in, 131072), StandardCharsets.UTF_8));
     }
@@ -208,6 +208,9 @@ public final class DiagnosticReports {
       af.failWrite(out);
       throw e;
     }
+    try (InputStream in = af.openRead()) {
+      if (!Arrays.equals(data, Credentials.read(in, 131072))) throw new IOException("report_storage");
+    }
     progress = "Отчёт сохранён.";
   }
   public static boolean pendingUpload(Context c) {
@@ -226,13 +229,14 @@ public final class DiagnosticReports {
     if (Engine.diagnosing)
       return "Проверка идёт…\n" + Engine.status;
     if (sending)
-      return "Отправляем отчёт…";
+      return progress.contains("Отправляем на StarFive") ? progress : "Отправляем отчёт…";
     try {
       JSONObject r = preview(c);
       String saved = c.getSharedPreferences("evgenium-reports", 0).getString("acknowledged", "");
+      boolean standby = r.getString("report_id").equals(c.getSharedPreferences("evgenium-reports", 0).getString("starfive", ""));
       return (progress.isEmpty()
                      ? (r.getString("report_id").equals(saved)
-                               ? "Сервер подтвердил получение отчёта."
+                               ? (standby ? "StarFive подтвердил получение отчёта." : "Сервер подтвердил получение отчёта.")
                                : pendingUpload(c) ? "Отчёт не отправлен. Повторите отправку."
                                                   : "Сохранён отчёт")
                      : progress)
@@ -269,6 +273,8 @@ public final class DiagnosticReports {
         String reply =
             new String(Credentials.read(tls.getInputStream(), 65536), StandardCharsets.UTF_8);
         int split = reply.indexOf("\r\n\r\n");
+        if (reply.matches("(?s)^HTTP/1[.][01] 4[0-9][0-9] .*"))
+          throw new IOException("report_refused");
         if (split < 0 || !(reply.startsWith("HTTP/1.0 200 ") || reply.startsWith("HTTP/1.1 200 ")))
           throw new IOException("report_http");
         return new JSONObject(reply.substring(split + 4));
@@ -280,8 +286,10 @@ public final class DiagnosticReports {
       return;
     Context c = context.getApplicationContext();
     final JSONObject r;
+    final String owner;
     try {
       r = preview(c);
+      owner = r.optString("local_identity");
       if (!DiagnosticFlow.sameOwner(Credentials.profile(c).getString("identity"), r.optString("local_identity")))
         throw new IOException("report_owner_changed");
       r.remove("local_identity"); // local binding is never uploaded
@@ -298,19 +306,43 @@ public final class DiagnosticReports {
     sending = true;
     new Thread(() -> {
       try {
-        JSONObject reply = upload(c, Engine.running ? "10.77.0.1" : Credentials.RU, r);
-        if (!reply.optBoolean("accepted")
-            || !r.getString("report_id").equals(reply.optString("report_id")))
-          throw new IOException("ack_mismatch");
+        String id = r.getString("report_id");
+        final JSONObject[] receipt = new JSONObject[1];
+        boolean standby = StandbyDelivery.deliver(id, () -> {
+          if ("expired".equals(StarFiveReports.certificateState(c)))
+            throw new IOException("certificate_expired");
+          try {
+            JSONObject reply = upload(c, Engine.verified ? "10.77.0.1" : Credentials.RU, r);
+            return reply.optBoolean("accepted") ? reply.optString("report_id") : "";
+          } catch (JSONException e) {
+            throw new IOException("ack_mismatch", e);
+          }
+        }, error -> {
+          progress = "Основной сервер недоступен. Отправляем на StarFive…";
+          receipt[0] = StarFiveReports.upload(c, owner, r, error);
+          return receipt[0].optBoolean("accepted") ? receipt[0].optString("report_id") : "";
+        });
+        if (!DiagnosticFlow.sameOwner(Credentials.profile(c).getString("identity"), owner))
+          throw new IOException("report_owner_changed");
         c.getSharedPreferences("evgenium-reports", 0)
-            .edit()
-            .putString("acknowledged", r.getString("report_id"))
-            .remove("pending")
-            .apply();
-        progress = "Сервер подтвердил получение отчёта.";
+            .edit().putString("acknowledged", id).putString("starfive", standby ? id : "")
+            .remove("pending").commit();
+        progress = standby ? "StarFive подтвердил получение отчёта." : "Сервер подтвердил получение отчёта.";
+        if (standby && receipt[0].has("renewed_certificate")) {
+          try {
+            if (Credentials.acceptRenewed(c, owner, receipt[0].getString("renewed_certificate")))
+              progress += " Сертификат обновлён. Можно подключаться.";
+          } catch (Exception invalid) {
+            progress += " Не удалось проверить новый сертификат. Предыдущий профиль сохранён.";
+          }
+        }
       } catch (Exception e) {
-        progress = "Не удалось отправить. Отчёт сохранён. Нажмите «Повторить отправку отчёта» "
-            + "после восстановления сети.";
+        String fail = String.valueOf(e.getMessage());
+        progress = (fail.equals("report_refused") ? "Сервер отклонил отчёт."
+            : fail.equals("standby_http_403") ? "StarFive не смог подтвердить устройство."
+            : fail.equals("standby_http_429") ? "Слишком много отчётов. Повторите позже."
+            : "Нет подтверждения доставки.")
+            + " Отчёт сохранён. Нажмите «Повторить отправку отчёта».";
       } finally {
         sending = false;
       }

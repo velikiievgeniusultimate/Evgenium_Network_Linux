@@ -1,0 +1,2 @@
+limit_req_zone $binary_remote_addr zone=evg_report_ip:1m rate=12r/m;
+limit_req_zone $binary_remote_addr zone=evg_live_ip:1m rate=4r/s;

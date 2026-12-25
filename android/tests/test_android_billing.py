@@ -567,13 +567,14 @@ public interface TextWatcher {
 package android.util;
 import java.io.*;
 public class AtomicFile {
+  public static boolean loseWrite;
   private final File file;
   public AtomicFile(File f) { this.file = f; }
   public FileInputStream openRead() throws FileNotFoundException { return new FileInputStream(file); }
   public FileOutputStream startWrite() throws IOException {
     File p = file.getParentFile();
     if (p != null) p.mkdirs();
-    return new FileOutputStream(file);
+    return new FileOutputStream(loseWrite ? new File(file.getPath()+".new") : file);
   }
   public void finishWrite(FileOutputStream s) { try { s.close(); } catch (IOException ignored) {} }
   public void failWrite(FileOutputStream s) { try { s.close(); } catch (IOException ignored) {} }
@@ -762,10 +763,10 @@ public class CompoundButton extends Button {
     "android/widget/Switch.java": "package android.widget;\nimport android.content.Context;\npublic class Switch extends CompoundButton { public Switch(Context c){super(c);} }\n",
     "android/widget/ImageView.java": "package android.widget;\nimport android.content.Context;\npublic class ImageView extends android.view.View { public ImageView(Context c){super(c);} public void setImageDrawable(android.graphics.drawable.Drawable d){} }\n",
     "android/widget/Spinner.java": "package android.widget;\nimport android.content.Context;\npublic class Spinner extends AdapterView<Object> { public Spinner(Context c){super(c);} public void setAdapter(ArrayAdapter<?> a){} public void setSelection(int p){} public int getSelectedItemPosition(){return 0;} public void setOnItemSelectedListener(AdapterView.OnItemSelectedListener l){} }\n",
-    "android/widget/ArrayAdapter.java": "package android.widget;\nimport android.content.Context;\npublic class ArrayAdapter<T> { public ArrayAdapter(Context c, int r, T[] o){} }\n",
+    "android/widget/ArrayAdapter.java": "package android.widget;\nimport android.content.Context;\npublic class ArrayAdapter<T> { public ArrayAdapter(Context c, int r, T[] o){} public boolean areAllItemsEnabled(){return true;} public boolean isEnabled(int i){return true;} public android.view.View getView(int i,android.view.View v,android.view.ViewGroup g){return v;} public void notifyDataSetChanged(){} }\n",
     "android/widget/AdapterView.java": "package android.widget;\nimport android.content.Context;\nimport android.view.View;\npublic class AdapterView<T> extends View { public AdapterView(Context c){super(c);} public interface OnItemSelectedListener { void onItemSelected(AdapterView<?> p, View v, int pos, long id); void onNothingSelected(AdapterView<?> p); } }\n",
     "android/widget/Toast.java": "package android.widget;\nimport android.content.Context;\npublic class Toast { public static final int LENGTH_LONG = 1; public static Toast makeText(Context c, CharSequence s, int d){return new Toast();} public void show(){} }\n",
-    "android/R.java": "package android;\npublic class R { public static class layout { public static final int simple_spinner_dropdown_item = 1; } }\n",
+    "android/R.java": "package android;\npublic class R { public static class layout { public static final int simple_spinner_dropdown_item = 1, simple_list_item_1 = 2; } }\n",
     "android/app/Activity.java": """\
 package android.app;
 import android.content.*;
@@ -815,6 +816,7 @@ public class AlertDialog implements DialogInterface {
     public Builder setTitle(CharSequence t) { return this; }
     public Builder setMessage(CharSequence m) { return this; }
     public Builder setView(View v) { return this; }
+    public Builder setAdapter(android.widget.ArrayAdapter<?> items, OnClickListener l){return this;}
     public Builder setItems(CharSequence[] i, OnClickListener l) { return this; }
     public Builder setPositiveButton(CharSequence t, OnClickListener l) { return this; }
     public Builder setNegativeButton(CharSequence t, OnClickListener l) { return this; }
@@ -905,6 +907,7 @@ final class ExclusionPolicy {
   static String shortSummary(State s) { return ""; }
 }
 final class AppUpdates {
+  static void inspectExperiment(android.app.Activity activity, java.util.function.Consumer<Boolean> result) { result.accept(false); }
   static final AtomicBoolean busy = new AtomicBoolean(false);
   static volatile String status = "Check updates";
   static int flags() { return 0; }
@@ -912,6 +915,7 @@ final class AppUpdates {
   static void check(android.app.Activity a, String c) {}
 }
 final class UpdatePolicy {
+  static final String NO_EXPERIMENTAL = "Экспериментальной версии нет";
   static final String CHANNEL_STABLE = "stable", CHANNEL_EXPERIMENTAL = "experimental";
   static final String PACKAGE = "com.evgenium.network", SIGNER = "abc";
   static String channelLabel(String c) { return c; }
@@ -1029,6 +1033,19 @@ public final class BillingJvmTestRunner {
     String id1 = "device-0123456789abcdef01234567";
     String tok1 = "EVN1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     writeDeviceProfile(ctx, id1, dev1);
+
+    // Reproduce finishWrite() silently failing to rename its temporary file.
+    java.lang.reflect.Method save = Credentials.class.getDeclaredMethod(
+        "writeProfile", Context.class, JSONObject.class);
+    save.setAccessible(true);
+    android.util.AtomicFile.loseWrite = true;
+    try {
+      save.invoke(null, ctx, new JSONObject().put("identity", "different"));
+      throw new AssertionError("silent profile loss");
+    } catch (java.lang.reflect.InvocationTargetException e) {
+      checkEq("profile_storage", e.getCause().getMessage(), "write failure reported");
+    } finally { android.util.AtomicFile.loseWrite = false; }
+    checkEq(id1, Credentials.profile(ctx).getString("identity"), "previous profile preserved");
 
     String graceJson = sampleBillingJson("standard", "Стандартный", "grace_unpaid",
         true, true, true, true, "Текущий месяц не оплачен", Integer.valueOf(0),

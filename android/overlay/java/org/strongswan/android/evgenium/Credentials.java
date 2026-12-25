@@ -109,9 +109,14 @@ public final class Credentials {
       return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
     }
   }
+  // AtomicFile.openRead() may remove an unfinished .new file. UI refreshes
+  // must not race a renewal. Keep this lock separate from all network calls.
+  private static final Object PROFILE_IO = new Object();
   public static JSONObject profile(Context c) throws Exception {
-    try (InputStream in = new android.util.AtomicFile(new File(c.getFilesDir(), "device.json")).openRead()) {
-      return new JSONObject(new String(read(in, 32768), StandardCharsets.UTF_8));
+    synchronized (PROFILE_IO) {
+      try (InputStream in = new android.util.AtomicFile(new File(c.getFilesDir(), "device.json")).openRead()) {
+        return new JSONObject(new String(read(in, 32768), StandardCharsets.UTF_8));
+      }
     }
   }
   public static X509Certificate certificate(Context c) throws Exception {
@@ -278,6 +283,29 @@ private static JSONObject portalRequest(Context c, String path, JSONObject body)
     postConn.disconnect();
   }
 }
+static volatile String renewalOutcome = "none";
+
+static String failureKind(Throwable ex) {
+  for (Throwable e=ex; e!=null; e=e.getCause()) {
+    if (e instanceof java.net.SocketTimeoutException) return "timeout";
+    if (e instanceof java.net.UnknownHostException) return "dns";
+    if (e instanceof CertificateException || e instanceof CertPathValidatorException) return "certificate";
+    if (e instanceof KeyStoreException || e instanceof InvalidKeyException ||
+        e instanceof java.security.UnrecoverableKeyException || e instanceof javax.crypto.BadPaddingException)
+      return "keystore";
+  }
+  String msg = String.valueOf(ex.getMessage());
+  if (ex instanceof FileNotFoundException || msg.equals("token_storage_invalid")) return "keystore";
+  if (msg.equals("profile_storage")) return "storage";
+  if (msg.equals("bootstrap_rejected") || msg.equals("enrollment_rejected") ||
+      msg.equals("HTTP_401") || msg.equals("HTTP_403")) return "auth";
+  if (msg.startsWith("HTTP_") || msg.startsWith("portal_session_http")) return "http";
+  if (msg.contains("certificate") || msg.equals("invalid_profile")) return "profile";
+  if (ex instanceof javax.net.ssl.SSLException) return "tls";
+  if (ex instanceof IOException) return "network";
+  return "other";
+}
+
 public static synchronized void ensureFresh(Context c) throws Exception {
   X509Certificate previous = certificate(c);
   long now = System.currentTimeMillis();
@@ -290,7 +318,13 @@ public static synchronized void ensureFresh(Context c) throws Exception {
     enroll(c, token(c));
     android.util.Log.i("Evgenium", "certificate_renewed");
   } catch (Exception failure) {
-    previous.checkValidity(); // fail closed if no valid certificate remains
+    renewalOutcome = failureKind(failure);
+    try {
+      previous.checkValidity();
+    } catch (CertificateExpiredException expired) {
+      // Surface the actual renewal failure, not the expiration that triggered renewal.
+      throw new IOException("renewal_failed_" + renewalOutcome, failure);
+    }
     android.util.Log.w("Evgenium", "certificate_renewal_deferred_"+failure.getClass().getSimpleName());
   }
 }
@@ -367,6 +401,10 @@ public static synchronized void enroll(Context c, String token) throws Exception
     cert.checkValidity();
   }
   cert.verify(ca(c).getPublicKey());
+  if (!cert.getSubjectX500Principal().getName().equals("CN=" + p.getString("identity"))
+      || cert.getBasicConstraints() != -1 || cert.getExtendedKeyUsage() == null
+      || !cert.getExtendedKeyUsage().contains("1.3.6.1.5.5.7.3.2"))
+    throw new IOException("invalid_profile");
   if (!Arrays.equals(cert.getPublicKey().getEncoded(), pub))
     throw new IOException("certificate_key_mismatch");
   String previousIdentity = "";
@@ -374,6 +412,7 @@ public static synchronized void enroll(Context c, String token) throws Exception
   // Commit the certificate and encrypted token together. A crash must not mix accounts.
   p.put("sealed_token", Base64.encodeToString(sealToken(token), Base64.NO_WRAP));
   writeProfile(c, p);
+  renewalOutcome = "ok";
   new File(c.getFilesDir(), "token.sealed").delete(); // migrated legacy storage
   JSONObject embeddedBilling = response.isNull("billing") ? null : response.optJSONObject("billing");
   if (embeddedBilling != null && parseBilling(embeddedBilling.toString()) != null) {
@@ -390,13 +429,49 @@ public static synchronized void enroll(Context c, String token) throws Exception
     DiagnosticReports.progress = "";
   }
 }
+// Only an existing signed public device certificate may be replaced. The
+// account, access settings, encrypted token and AndroidKeyStore key stay intact.
+static synchronized boolean acceptRenewed(Context c, String owner, String pem) throws Exception {
+  JSONObject p = profile(c);
+  if (!owner.equals(p.getString("identity")) || !owner.matches("device-[a-f0-9]{24}"))
+    return false;
+  X509Certificate prior = certificate(c);
+  if (prior.getNotAfter().getTime() >= System.currentTimeMillis()) return false;
+  X509Certificate next = (X509Certificate) CertificateFactory.getInstance("X.509")
+      .generateCertificate(new ByteArrayInputStream(pem.getBytes(StandardCharsets.US_ASCII)));
+  X509Certificate authority = ca(c);
+  authority.checkValidity();
+  next.verify(authority.getPublicKey());
+  next.checkValidity();
+  if (!next.getIssuerX500Principal().equals(authority.getSubjectX500Principal())
+      || !next.getSubjectX500Principal().equals(prior.getSubjectX500Principal())
+      || !next.getSubjectX500Principal().getName().equals("CN=" + owner)
+      || next.getBasicConstraints() != -1 || next.getKeyUsage() == null || !next.getKeyUsage()[0]
+      || next.getExtendedKeyUsage() == null || !next.getExtendedKeyUsage().contains("1.3.6.1.5.5.7.3.2")
+      || !Arrays.equals(next.getPublicKey().getEncoded(), prior.getPublicKey().getEncoded())
+      || !Arrays.equals(next.getPublicKey().getEncoded(),
+          store().getCertificate(ALIAS).getPublicKey().getEncoded())) return false;
+  p.put("certificate", pem);
+  writeProfile(c, p);
+  renewalOutcome = "ok";
+  return true;
+}
 private static void writeProfile(Context c, JSONObject p) throws Exception {
-  android.util.AtomicFile file = new android.util.AtomicFile(new File(c.getFilesDir(), "device.json"));
-  FileOutputStream out = file.startWrite();
-  try {
-    out.write(p.toString().getBytes(StandardCharsets.UTF_8));
-    file.finishWrite(out);
-  } catch (Exception e) { file.failWrite(out); throw e; }
+  byte[] expected = p.toString().getBytes(StandardCharsets.UTF_8);
+  if (expected.length > 32768) throw new IOException("profile_storage");
+  synchronized (PROFILE_IO) {
+    android.util.AtomicFile file = new android.util.AtomicFile(new File(c.getFilesDir(), "device.json"));
+    FileOutputStream out = file.startWrite();
+    try {
+      out.write(expected);
+      file.finishWrite(out);
+    } catch (Exception e) { file.failWrite(out); throw e; }
+    // Some Android builds log rename failures without throwing. Don't remove
+    // the legacy sealed token, update caches or report success until readback.
+    try (InputStream in = file.openRead()) {
+      if (!Arrays.equals(expected, read(in, 32768))) throw new IOException("profile_storage");
+    }
+  }
 }
 private static byte[] sealToken(String token) throws Exception {
   final String alias = "evgenium-token-storage";

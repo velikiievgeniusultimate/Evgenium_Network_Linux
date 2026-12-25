@@ -229,6 +229,8 @@ public class Engine extends Service {
       diagnosticRun = reportRun;
       try {
         beginNetwork();
+        // All routes need the same credential. Fail once with the real cause before ranking.
+        if (DiagnosticFlow.isDiagnostic(cmd) || "rank".equals(cmd)) Credentials.ensureFresh(this);
         if ("measure".equals(cmd)
             && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)
                 != 0) {
@@ -560,6 +562,7 @@ public class Engine extends Service {
   }
   private void connectWanted() throws Exception { connectWanted(false); }
   private void connectWanted(boolean explicitOrNewNetwork) throws Exception {
+    Credentials.ensureFresh(this);
     attemptedNetwork = operationNetwork;
     if (wantedRoute >= 0) {
       try { connectRoute(wantedRoute); }
